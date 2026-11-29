@@ -13,6 +13,7 @@
 #include <android/log.h>
 #include <jni.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -101,7 +102,12 @@ void NFD_FreePathU8(nfdu8char_t* filePath) { std::free(filePath); }
 
 nfdresult_t NFD_OpenDialogN(nfdnchar_t** outPath, const nfdnfilteritem_t*, nfdfiltersize_t, const nfdnchar_t*) {
     std::string path;
+    printf("File picker: opening\n");
+    fflush(stdout);
     nfdresult_t result = request(OpenFile, path);
+    printf("File picker: %s %s\n", result == NFD_OKAY ? "picked" : result == NFD_CANCEL ? "cancelled" : "error",
+        result == NFD_OKAY ? path.c_str() : (last_error.empty() ? "" : last_error.c_str()));
+    fflush(stdout);
     if (result == NFD_OKAY) {
         *outPath = duplicate(path);
     }

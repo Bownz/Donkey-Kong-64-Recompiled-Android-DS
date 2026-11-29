@@ -51,6 +51,7 @@
 #if defined(__ANDROID__)
 extern "C" void dk64_android_start_device_motion();
 extern "C" void dk64_android_watch_quit();
+extern "C" void dk64_android_share_log();
 extern "C" void dk64_android_start_perf_monitor();
 #endif
 #include "librecomp/helpers.hpp"
@@ -875,6 +876,9 @@ void on_launcher_init(recompui::LauncherMenu *menu) {
         arrow->set_font_size(40.0f);
     }
     game_options_menu->add_exit_option();
+    // Share Log: for reports when the game can't get going (the crash prompt only shows after
+    // a crash Android noticed).
+    game_options_menu->add_option("Share Log", []() { dk64_android_share_log(); });
     game_options_menu->set_width(30, recompui::Unit::Percent);
 #else
     game_options_menu->add_default_options();

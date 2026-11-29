@@ -237,6 +237,11 @@ namespace {
     }
 }
 
+// The launcher's Share Log option (main.cpp): the share sheet with this and the last run's log.
+extern "C" void dk64_android_share_log() {
+    call_activity("shareLog", "()Ljava/lang/String;", nullptr);
+}
+
 extern "C" void dk64_android_game_closing() {
     call_activity("gameClosing", "()Ljava/lang/String;", nullptr);
 }
@@ -250,6 +255,8 @@ extern "C" void dk64_android_watch_quit() {
 // RecompFrontend's launcher calls this once a ROM has been supplied and stored: the activity
 // restarts the app, since the first game started in that same run crashes (see the patch).
 extern "C" void dk64_android_rom_imported() {
+    printf("ROM import: stored, restarting the app\n");
+    fflush(stdout);
     JNIEnv* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
     jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
     if (env == nullptr || activity == nullptr) {

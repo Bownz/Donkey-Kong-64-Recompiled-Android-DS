@@ -874,6 +874,7 @@ public class DK64Activity extends SDLActivity
             return;
         }
 
+        Diagnostics.note(this, "File picker: result " + resultCode + (data == null ? " (no data)" : ""));
         if (resultCode != RESULT_OK || data == null) {
             finishPick(null);
             return;
@@ -894,16 +895,19 @@ public class DK64Activity extends SDLActivity
             StringBuilder paths = new StringBuilder();
             for (Uri uri : uris) {
                 try {
-                    File file = storage.directFileFor(uri);
+                    Diagnostics.note(this, "File picker: reading " + uri);
+                    File file = storage != null ? storage.directFileFor(uri) : null;
                     if (file == null) {
                         file = importDocument(uri);
                     }
+                    Diagnostics.note(this, "File picker: using " + file + " (" + file.length() + " bytes)");
                     if (paths.length() > 0) {
                         paths.append('\n');
                     }
                     paths.append(file.getAbsolutePath());
-                } catch (IOException e) {
+                } catch (IOException | RuntimeException e) {
                     Log.e(TAG, "Could not import " + uri, e);
+                    Diagnostics.note(this, "File picker: could not import " + uri + ": " + e);
                 }
             }
             finishPick(paths.length() > 0 ? paths.toString() : null);
