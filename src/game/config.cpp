@@ -10,6 +10,8 @@
 #include "librecomp/config.hpp"
 #if defined(__ANDROID__)
 #include <fstream>
+#include <chrono>
+#include <thread>
 #include <array>
 #include "recompinput/profiles.h"
 #include "librecomp/game.hpp"
@@ -1684,35 +1686,103 @@ extern "C" void dk64_android_restart_to_launcher();
 // applies it and restarts the app (to the main menu) so everything starts fresh with it.
 // (A second, confirming prompt can't be opened from a prompt's button: the prompt code would
 // call back into the first one while holding its lock, and freeze.)
-void dk64_android_choose_experience() {
-    const std::string unsaved = ultramodern::is_game_started()
-        ? " Anything since your last save will be lost." : "";
+// Choose Your Experience: a short list to pick from, then what that experience gives, to
+// confirm (or go back). first_launch: no Cancel, and nothing restarts (the game hasn't started).
+// Each prompt opens the next one a moment later from its own thread: a prompt opened straight
+// from another prompt's button deadlocks (the prompt's lock is held during its callbacks).
+extern "C" void dk64_android_experience_chooser(int first_launch);
+
+static void dk64_experience_later(std::function<void()> f) {
+    std::thread([f]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        f();
+    }).detach();
+}
+
+static void dk64_experience_details(int experience, int first_launch) {
+    const char *name = experience == 1 ? "Modern" : experience == 3 ? "Enhanced" : "Classic";
+    std::string text;
+    if (experience == 1) {
+        text =
+            "Everything new, for the smoothest way to play:\n\n"
+            "- The Modern Camera: turn it with the right stick, it follows behind you smoothly\n"
+            "- Walk around in first person (R3), ZR shoots\n"
+            "- Modern controls: hold Z and push the right stick for your instrument, fairy camera, gun and oranges; Y pulls out the gun, X throws an orange\n"
+            "- Jump help, more air control, smoother running, quick turns and chaining moves together\n"
+            "- Feel rumbles for landings, hits and pickups\n"
+            "- Sharp widescreen graphics, no cutscene borders, a longer draw distance and softer lightning flashes\n"
+            "- Quick Kong swapping from the touch screen, and Tag Anywhere";
+    } else if (experience == 3) {
+        text =
+            "The original game, looking and handling better:\n\n"
+            "- Sharp widescreen graphics, no cutscene borders and a longer draw distance\n"
+            "- The Modern Camera, on the right stick\n"
+            "- Modern control layout: R3 for first person, hold Z and push the right stick for items\n\n"
+            "Everything else stays as on the N64: movement and jumping, first person (look with the left stick), "
+            "B shoots, the lightning flashes, and no rumbles or quick Kong swapping.";
+    } else {
+        text =
+            "As close to the original N64 game as possible:\n\n"
+            "- The original camera (Free Cam) and controls, with the C buttons on the right stick\n"
+            "- The original resolution, cutscene borders, draw distance and lightning flashes\n"
+            "- No movement changes, jump help or rumbles\n"
+            "- The bottom screen shows information only";
+    }
+    text += "\n\nYou can change any single option later in Settings.";
+    if (!first_launch) {
+        text += " The app restarts to apply this.";
+        if (ultramodern::is_game_started()) {
+            text += " Anything since your last save will be lost.";
+        }
+    }
     recompui::open_choice_prompt(
-        "Choose Your Experience",
-        "Modern: the Modern Camera, walking in first person, smoother movement, jump help and feel rumbles, "
-        "sharp widescreen graphics and quick Kong swapping.\n\n"
-        "Enhanced: sharp widescreen graphics, no cutscene borders and the Modern Camera, with the original gameplay.\n\n"
-        "Classic: as close to the original N64 game as possible.\n\n"
-        "The app restarts to apply your choice." + unsaved,
-        "Modern",
-        "Cancel",
-        []() {
-            dk64_android_apply_experience(1);
-            dk64_android_restart_to_launcher();
+        name,
+        text,
+        std::string("Use ") + name,
+        "Back",
+        [experience, first_launch]() {
+            dk64_android_apply_experience(experience);
+            if (!first_launch) {
+                dk64_android_restart_to_launcher();
+            }
         },
-        []() {},
+        [first_launch]() {
+            dk64_experience_later([first_launch]() { dk64_android_experience_chooser(first_launch); });
+        },
         recompui::ButtonStyle::Primary,
         recompui::ButtonStyle::Tertiary,
-        true
+        false
     );
-    recompui::set_prompt_extra_button("Enhanced", []() {
-        dk64_android_apply_experience(3);
-        dk64_android_restart_to_launcher();
-    }, recompui::ButtonStyle::Secondary);
-    recompui::set_prompt_extra_button("Classic", []() {
-        dk64_android_apply_experience(0);
-        dk64_android_restart_to_launcher();
-    }, recompui::ButtonStyle::Secondary);
+}
+
+extern "C" void dk64_android_experience_chooser(int first_launch) {
+    auto pick = [first_launch](int experience) {
+        return [experience, first_launch]() {
+            dk64_experience_later([experience, first_launch]() { dk64_experience_details(experience, first_launch); });
+        };
+    };
+    recompui::open_choice_prompt(
+        first_launch ? "How do you want to play?" : "Choose Your Experience",
+        "Modern: everything new - the Modern Camera, walking in first person, modern controls and smoother movement.\n\n"
+        "Enhanced: the original game with sharp widescreen graphics and the Modern Camera.\n\n"
+        "Classic: as close to the original N64 game as possible.\n\n"
+        "Pick one to see what it includes.",
+        "Modern",
+        first_launch ? "Classic" : "Cancel",
+        pick(1),
+        first_launch ? std::function<void()>(pick(0)) : std::function<void()>([]() {}),
+        recompui::ButtonStyle::Primary,
+        first_launch ? recompui::ButtonStyle::Secondary : recompui::ButtonStyle::Tertiary,
+        false
+    );
+    recompui::set_prompt_extra_button("Enhanced", pick(3), recompui::ButtonStyle::Secondary);
+    if (!first_launch) {
+        recompui::set_prompt_extra_button("Classic", pick(0), recompui::ButtonStyle::Secondary);
+    }
+}
+
+void dk64_android_choose_experience() {
+    dk64_android_experience_chooser(0);
 }
 
 namespace recompui::config {
