@@ -42,10 +42,13 @@ static std::atomic<bool> dk64_android_analog_camera{false};
 // Bit 1: a menu (the launcher, the menu bar, settings) is taking input, so the touch
 // buttons are hidden and touches go to it. Bit 2: the Analog Camera is selected.
 // Bit 4: Drag to Move Camera is on. Bit 16: the game has started (not just the launcher).
+// (Called on Java's UI thread: nothing here may wait for the UI lock - see
+// recompui_android_capturing_input.)
+extern "C" int recompui_android_capturing_input();
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_bownz_dk64recomp_TouchInput_nativeUiState(JNIEnv*, jclass) {
     jint bits = 0;
-    if (recompui::is_context_capturing_input()) {
+    if (recompui_android_capturing_input()) {
         bits |= 1;
     }
     if (dk64_android_analog_camera.load()) {
