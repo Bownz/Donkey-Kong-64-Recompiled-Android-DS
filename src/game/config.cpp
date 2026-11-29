@@ -10,6 +10,8 @@
 #include "librecomp/config.hpp"
 #if defined(__ANDROID__)
 #include <fstream>
+#include <chrono>
+#include <thread>
 #include <array>
 #include "recompinput/profiles.h"
 #include "librecomp/game.hpp"
@@ -42,10 +44,13 @@ static std::atomic<bool> dk64_android_analog_camera{false};
 // Bit 1: a menu (the launcher, the menu bar, settings) is taking input, so the touch
 // buttons are hidden and touches go to it. Bit 2: the Analog Camera is selected.
 // Bit 4: Drag to Move Camera is on. Bit 16: the game has started (not just the launcher).
+// (Called on Java's UI thread: nothing here may wait for the UI lock - see
+// recompui_android_capturing_input.)
+extern "C" int recompui_android_capturing_input();
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_bownz_dk64recomp_TouchInput_nativeUiState(JNIEnv*, jclass) {
     jint bits = 0;
-    if (recompui::is_context_capturing_input()) {
+    if (recompui_android_capturing_input()) {
         bits |= 1;
     }
     if (dk64_android_analog_camera.load()) {
@@ -362,13 +367,14 @@ void dk64_android_choose_experience();   // (below)
 extern "C" void dk64_android_set_button_icons(int enabled);
 extern "C" int dk64_android_has_second_screen();
 extern "C" void dk64_android_edit_touch_layout();
+extern "C" void dk64_android_share_log();
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
 struct CombinedOption {
     const char *id;
     const char *name;
     const char *desc;
-    std::vector<recomp::config::ConfigOptionEnumOption> choices;   // the last one: Custom
+    std::vector<recomp::config::ConfigOptionEnumOption> choices;
     std::vector<std::string> parts;                               // the options it sets
     std::vector<std::vector<uint32_t>> sets;                       // their values, per choice
     bool second_screen_only;
@@ -381,18 +387,18 @@ static const std::vector<CombinedOption> &combined_options() {
           "What the second screen shows: <recomp-color primary>Info only</recomp-color> (health, Kongs and collectibles), "
           "<recomp-color primary>Info + Buttons</recomp-color> (also the oranges, gun, instrument, camera and first person buttons), "
           "or <recomp-color primary>Buttons on Z</recomp-color> (the buttons slide in while you hold Z). Off leaves the second screen free.",
-          { {0u, "Off", "Off"}, {1u, "Info", "Info only"}, {2u, "Buttons", "Info + Buttons"}, {3u, "OnZ", "Buttons on Z"}, {4u, "Custom", "Custom"} },
+          { {0u, "Off", "Off"}, {1u, "Info", "Info only"}, {2u, "Buttons", "Info + Buttons"}, {3u, "OnZ", "Buttons on Z"} },
           { "android_bottom_screen", "android_bottom_buttons", "android_bottom_first_person" },
           { {0u, 1u, 1u}, {1u, 0u, 0u}, {1u, 1u, 1u}, {1u, 2u, 1u} }, true },
         { "android_touch_feedback_level", "Touch Feedback",
           "A short vibration when you press a touch button, and how strong.",
-          { {0u, "Off", "Off"}, {1u, "Light", "Light"}, {2u, "Medium", "Medium"}, {3u, "Strong", "Strong"}, {4u, "Custom", "Custom"} },
+          { {0u, "Off", "Off"}, {1u, "Light", "Light"}, {2u, "Medium", "Medium"}, {3u, "Strong", "Strong"} },
           { "android_touch_feedback", "android_touch_feedback_strength" },
           { {0u, 2u}, {1u, 1u}, {1u, 2u}, {1u, 3u} }, false },
         { "android_feel_rumbles", "Feel Rumbles",
           "Small rumbles for game feel, like recent 3D platformers: landings, skids, each banana and coin, a Golden Banana, "
           "shots and oranges, getting hurt, running into walls, playing an instrument, and your hits landing. On your controller, or the phone with touch controls; as strong as Rumble Strength.",
-          { {0u, "Off", "Off"}, {1u, "On", "On"}, {2u, "Custom", "Custom"} },
+          { {0u, "Off", "Off"}, {1u, "On", "On"} },
           { "android_haptic_feedback", "android_hit_feel" },
           { {0u, 0u}, {1u, 1u} }, false },
         { "android_first_person_mode", "First Person",
@@ -400,55 +406,74 @@ static const std::vector<CombinedOption> &combined_options() {
           "<recomp-color primary>Right Stick Looks</recomp-color>: the game's own view, looking with the right stick. "
           "<recomp-color primary>Modern</recomp-color>: walk with the left stick and look with the right (in the water too), "
           "ZR shoots, B leaves, with smoother looking, a kick when you shoot and a dip when you land.",
-          { {0u, "Classic", "Classic"}, {1u, "RightStick", "Right Stick Looks"}, {2u, "Modern", "Modern"}, {3u, "Custom", "Custom"} },
+          { {0u, "Classic", "Classic"}, {1u, "RightStick", "Right Stick Looks"}, {2u, "Modern", "Modern"} },
           { "android_fp_right_stick", "android_fp_walk", "android_fp_polish" },
           { {0u, 0u, 0u}, {1u, 0u, 0u}, {1u, 1u, 1u} }, false },
         { "android_jump_help", "Jump Help",
           "<recomp-color primary>Jump Assist</recomp-color>: a jump pressed just before landing, or just after running off a ledge, still happens. "
           "<recomp-color primary>Full</recomp-color>: also steer much more in mid-air (pulling back brakes instead of flipping round).",
-          { {0u, "Off", "Off"}, {1u, "Assist", "Jump Assist"}, {2u, "Full", "Full"}, {3u, "Custom", "Custom"} },
+          { {0u, "Off", "Off"}, {1u, "Assist", "Jump Assist"}, {2u, "Full", "Full"} },
           { "android_jump_assist", "android_air_control" },
           { {0u, 0u}, {1u, 0u}, {1u, 1u} }, false },
         { "android_movement", "Movement",
           "<recomp-color primary>Modern</recomp-color>: Odyssey-style running. Speed builds and eases off smoothly, "
           "reversing gives a quick skid turn, running feels more responsive, and you can jump straight out of a punch or a roll, keeping its speed.",
-          { {0u, "Classic", "Classic"}, {1u, "Modern", "Modern"}, {2u, "Custom", "Custom"} },
+          { {0u, "Classic", "Classic"}, {1u, "Modern", "Modern"} },
           { "android_quick_turn", "android_smooth_running", "android_movement_polish", "android_move_chaining" },
           { {0u, 0u, 0u, 0u}, {1u, 1u, 1u, 1u} }, false },
     };
     return list;
 }
 
-// Sets each combined option from the options it's made of (Custom if they match none of its
-// choices). Called once the settings are loaded, and after the Experience changes them.
+// Sets each combined option from the options it's made of. If those have been mixed some
+// other way (an older version's settings), the closest choice is picked and they're set to it.
+// Called once the settings are loaded, and after the Experience changes them.
 void dk64_sync_combined_options() {
     recomp::config::Config &dual = recompui::config::get_config("dual_screen");
     combined_syncing = true;
+    bool changed = false;
     for (const CombinedOption &co : combined_options()) {
-        uint32_t found = static_cast<uint32_t>(co.sets.size());   // Custom
-        for (size_t c = 0; c < co.sets.size() && found == co.sets.size(); c++) {
+        size_t best = 0, best_score = 0;
+        bool exact = false;
+        for (size_t c = 0; c < co.sets.size() && !exact; c++) {
+            size_t score = 0;
             bool match = true;
             for (size_t i = 0; i < co.parts.size(); i++) {
                 const auto v = dual.get_option_value(co.parts[i]);
                 // Off for the bottom screen / touch feedback: the others don't matter.
                 if ((i > 0) && (c == 0) && (co.sets[0][0] == 0u) &&
                     (std::string(co.id) == "android_bottom_layout" || std::string(co.id) == "android_touch_feedback_level")) {
+                    score++;
                     continue;
                 }
-                if (std::get<uint32_t>(v) != co.sets[c][i]) {
+                if (std::get<uint32_t>(v) == co.sets[c][i]) {
+                    score++;
+                } else {
                     match = false;
-                    break;
                 }
             }
             if (match) {
-                found = static_cast<uint32_t>(c);
+                best = c;
+                exact = true;
+            } else if (score > best_score) {
+                best = c;
+                best_score = score;
             }
         }
-        if (std::get<uint32_t>(dual.get_option_value(co.id)) != found) {
-            dual.update_option_value(co.id, found);
+        if (!exact) {
+            for (size_t i = 0; i < co.parts.size(); i++) {
+                dual.update_option_value(co.parts[i], co.sets[best][i]);
+            }
+            changed = true;
+        }
+        if (std::get<uint32_t>(dual.get_option_value(co.id)) != static_cast<uint32_t>(best)) {
+            dual.update_option_value(co.id, static_cast<uint32_t>(best));
         }
     }
     combined_syncing = false;
+    if (changed) {
+        dual.save_config();
+    }
 }
 
 static void add_dual_screen_options(recomp::config::Config &config) {
@@ -835,8 +860,8 @@ static void add_dual_screen_options(recomp::config::Config &config) {
 
     // ---- Combined options --------------------------------------------------------------------
     // Each sets a few of the options above (which stay, unlisted, and keep their saved values).
-    // They show "Custom" when those have been mixed some other way (by an older version, or a
-    // future Advanced list). Their own values are only derived (dk64_sync_combined_options).
+    // Their own values are only derived (dk64_sync_combined_options, which also tidies up a mix
+    // left by an older version).
     for (const CombinedOption &co : combined_options()) {
         config.add_enum_option(co.id, co.name, co.desc, co.choices, 0u, co.second_screen_only && one_screen);
         const CombinedOption *opt = &co;
@@ -847,7 +872,7 @@ static void add_dual_screen_options(recomp::config::Config &config) {
                 }
                 const uint32_t choice = std::get<uint32_t>(cur);
                 if (choice >= opt->sets.size()) {
-                    return;   // Custom: leave them as they are
+                    return;
                 }
                 recomp::config::Config &dual = recompui::config::get_config("dual_screen");
                 for (size_t i = 0; i < opt->parts.size(); i++) {
@@ -1173,8 +1198,15 @@ void dk64::init_config() {
         // pick Modern or Classic, then confirm, and the app restarts with it applied.
         Entry experience; experience.kind = Kind::Button; experience.text = "Choose Experience";
         experience.description = "Set up the whole game at once, the modern way or as it was on the N64. "
-            "You pick one, confirm, and the app restarts with it applied. Any single option can still be changed afterwards.";
+            "You pick Modern, Enhanced or Classic, see what it includes and confirm, and the app restarts with it applied. Any single option can still be changed afterwards.";
         experience.on_press = []() { dk64_android_choose_experience(); };
+
+        // Share Log: the log of this run and the last one, for problem reports (also reachable
+        // from the launcher's Settings, so it works when the game won't start).
+        Entry share; share.kind = Kind::Button; share.text = "Share Log";
+        share.description = "Share the app's log (this run and the last one) to report a problem. "
+            "It has the game's technical output and your device model, nothing personal.";
+        share.on_press = []() { dk64_android_share_log(); };
 
         recompui::config::create_layout_tab("Gameplay", "gameplay", {
             experience,
@@ -1189,6 +1221,7 @@ void dk64::init_config() {
             option(g, keys::lightning_flashes),
             header("Storage"),
             files,
+            share,
         }, { g, d });
     }
 
@@ -1570,29 +1603,47 @@ extern "C" int dk64_android_experience_chosen() {
     return std::filesystem::exists(experience_marker()) ? 1 : 0;
 }
 
-extern "C" void dk64_android_apply_experience(int modern) {
+// experience: 0 Classic, 1 Modern, 3 Enhanced (2 is Custom in the option). Enhanced: Modern's
+// graphics, cutscenes and camera with the Modern control layout (minus Gun / Orange on X / Y),
+// and otherwise the original game: no game feel changes, the game's own first person (looking
+// with the left stick, as on the N64), original lightning, no quick Kong swapping, no rumbles.
+extern "C" void dk64_android_apply_experience(int experience) {
     if (applying_experience) {
         return;
     }
     applying_experience = true;
+    const bool enhanced = experience == 3;
+    const int modern = (experience == 1) ? 1 : 0;   // the gameplay features
+    const int looks = (experience == 1 || enhanced) ? 1 : 0;   // graphics, cutscenes, camera
 
-    dk64_android_apply_control_preset(modern);
+    dk64_android_apply_control_preset(looks);
+    if (enhanced) {
+        using namespace recompinput;
+        const int profile = profiles::get_sp_controller_profile_index();
+        if (profile >= 0) {
+            for (size_t b = 0; b < num_bindings_per_input; b++) {
+                profiles::set_input_binding(profile, GameInput::GUN, b, InputField{});
+                profiles::set_input_binding(profile, GameInput::ORANGE, b, InputField{});
+            }
+            profiles::save_controls_config(recomp::get_config_path() / (recompui::config::controls::id + ".json"));
+        }
+    }
 
     recomp::config::Config &graphics = recompui::config::get_graphics_config();
     graphics.update_option_value(recompui::config::graphics::options::res_option,
-        static_cast<uint32_t>(modern ? ultramodern::renderer::Resolution::Auto : ultramodern::renderer::Resolution::Original));
+        static_cast<uint32_t>(looks ? ultramodern::renderer::Resolution::Auto : ultramodern::renderer::Resolution::Original));
     graphics.update_option_value(recompui::config::graphics::options::msaa_option,
-        static_cast<uint32_t>(modern ? ultramodern::renderer::Antialiasing::MSAA2X : ultramodern::renderer::Antialiasing::None));
+        static_cast<uint32_t>(looks ? ultramodern::renderer::Antialiasing::MSAA2X : ultramodern::renderer::Antialiasing::None));
     // Classic keeps the N64's 4:3 picture and HUD; Modern fills a widescreen.
     graphics.update_option_value(recompui::config::graphics::options::ar_option,
-        static_cast<uint32_t>(modern ? ultramodern::renderer::AspectRatio::Expand : ultramodern::renderer::AspectRatio::Original));
+        static_cast<uint32_t>(looks ? ultramodern::renderer::AspectRatio::Expand : ultramodern::renderer::AspectRatio::Original));
     graphics.update_option_value(recompui::config::graphics::options::hr_option,
-        static_cast<uint32_t>(modern ? ultramodern::renderer::HUDRatioMode::Clamp16x9 : ultramodern::renderer::HUDRatioMode::Original));
+        static_cast<uint32_t>(looks ? ultramodern::renderer::HUDRatioMode::Clamp16x9 : ultramodern::renderer::HUDRatioMode::Original));
     // Classic: the cutscene borders and the original draw distance; Modern: no borders, and
     // things stay drawn a bit further away.
     graphics.update_option_value(dk64::configkeys::graphics::cutscene_borders,
-        static_cast<uint32_t>(modern ? dk64::CutsceneBordersMode::Off : dk64::CutsceneBordersMode::On));
-    graphics.update_option_value(dk64::configkeys::graphics::draw_distance, modern ? 30.0 : 0.0);
+        static_cast<uint32_t>(looks ? dk64::CutsceneBordersMode::Off : dk64::CutsceneBordersMode::On));
+    graphics.update_option_value(dk64::configkeys::graphics::draw_distance, looks ? 30.0 : 0.0);
     graphics.save_config();
 
     // Camera: Modern Camera, or the original's own (Free Cam); lightning flashes as in the
@@ -1600,7 +1651,7 @@ extern "C" void dk64_android_apply_experience(int modern) {
     {
         recomp::config::Config &gen = recompui::config::get_general_config();
         gen.update_option_value(dk64::configkeys::general::camera_type,
-            static_cast<uint32_t>(modern ? dk64::CameraTypeMode::Modern : dk64::CameraTypeMode::Free));
+            static_cast<uint32_t>(looks ? dk64::CameraTypeMode::Modern : dk64::CameraTypeMode::Free));
         gen.update_option_value(dk64::configkeys::general::lightning_flashes,
             static_cast<uint32_t>(modern ? dk64::LightningFlashMode::Reduced : dk64::LightningFlashMode::Vanilla));
         gen.save_config();
@@ -1609,7 +1660,7 @@ extern "C" void dk64_android_apply_experience(int modern) {
     recomp::mods::enable_mod("dk64_tag_anywhere", modern != 0);
     recomp::config::Config &dual = recompui::config::get_config("dual_screen");
     dual.update_option_value("android_touch_kong_swap", static_cast<uint32_t>(modern ? 1u : 0u));
-    dual.update_option_value("android_button_icons", static_cast<uint32_t>(modern ? 1u : 0u));
+    dual.update_option_value("android_button_icons", static_cast<uint32_t>(looks ? 1u : 0u));
     dual.update_option_value("android_haptic_feedback", static_cast<uint32_t>(modern ? 1u : 0u));
     dual.update_option_value("android_jump_assist", static_cast<uint32_t>(modern ? 1u : 0u));
     dual.update_option_value("android_gun_button", static_cast<uint32_t>(modern ? 1u : 0u));   // ZR shoots, B puts it away
@@ -1618,8 +1669,8 @@ extern "C" void dk64_android_apply_experience(int modern) {
     dual.update_option_value("android_movement_polish", static_cast<uint32_t>(modern ? 1u : 0u));
     // Bottom screen: Modern has the touch action buttons and the first person button; Classic
     // shows the info only (no buttons).
-    dual.update_option_value("android_bottom_buttons", static_cast<uint32_t>(modern ? 1u : 0u));
-    dual.update_option_value("android_bottom_first_person", static_cast<uint32_t>(modern ? 1u : 0u));
+    dual.update_option_value("android_bottom_buttons", static_cast<uint32_t>(looks ? 1u : 0u));
+    dual.update_option_value("android_bottom_first_person", static_cast<uint32_t>(looks ? 1u : 0u));
     for (const char *id : { "android_move_chaining", "android_air_control",
                             "android_hit_feel", "android_fast_transitions",
                             "android_fp_right_stick", "android_fp_walk",
@@ -1630,11 +1681,11 @@ extern "C" void dk64_android_apply_experience(int modern) {
     dual.save_config();
 
     recomp::config::Config &general = recompui::config::get_general_config();
-    general.update_option_value(experience_option, static_cast<uint32_t>(modern ? 1u : 0u));
+    general.update_option_value(experience_option, static_cast<uint32_t>(enhanced ? 3u : modern ? 1u : 0u));
     general.save_config();
 
     std::ofstream out{ experience_marker() };
-    out << (modern ? "modern" : "classic") << "\n";
+    out << (enhanced ? "enhanced" : modern ? "modern" : "classic") << "\n";
     applying_experience = false;
 }
 
@@ -1644,30 +1695,103 @@ extern "C" void dk64_android_restart_to_launcher();
 // applies it and restarts the app (to the main menu) so everything starts fresh with it.
 // (A second, confirming prompt can't be opened from a prompt's button: the prompt code would
 // call back into the first one while holding its lock, and freeze.)
-void dk64_android_choose_experience() {
-    const std::string unsaved = ultramodern::is_game_started()
-        ? " Anything since your last save will be lost." : "";
+// Choose Your Experience: a short list to pick from, then what that experience gives, to
+// confirm (or go back). first_launch: no Cancel, and nothing restarts (the game hasn't started).
+// Each prompt opens the next one a moment later from its own thread: a prompt opened straight
+// from another prompt's button deadlocks (the prompt's lock is held during its callbacks).
+extern "C" void dk64_android_experience_chooser(int first_launch);
+
+static void dk64_experience_later(std::function<void()> f) {
+    std::thread([f]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        f();
+    }).detach();
+}
+
+static void dk64_experience_details(int experience, int first_launch) {
+    const char *name = experience == 1 ? "Modern" : experience == 3 ? "Enhanced" : "Classic";
+    std::string text;
+    if (experience == 1) {
+        text =
+            "Everything new, for the smoothest way to play:\n\n"
+            "- The Modern Camera: turn it with the right stick, it follows behind you smoothly\n"
+            "- Walk around in first person (R3), ZR shoots\n"
+            "- Modern controls: hold Z and push the right stick for your instrument, fairy camera, gun and oranges; Y pulls out the gun, X throws an orange\n"
+            "- Jump help, more air control, smoother running, quick turns and chaining moves together\n"
+            "- Feel rumbles for landings, hits and pickups\n"
+            "- Sharp widescreen graphics, no cutscene borders, a longer draw distance and softer lightning flashes\n"
+            "- Quick Kong swapping from the touch screen, and Tag Anywhere";
+    } else if (experience == 3) {
+        text =
+            "The original game, looking and handling better:\n\n"
+            "- Sharp widescreen graphics, no cutscene borders and a longer draw distance\n"
+            "- The Modern Camera, on the right stick\n"
+            "- Modern control layout: R3 for first person, hold Z and push the right stick for items\n\n"
+            "Everything else stays as on the N64: movement and jumping, first person (look with the left stick), "
+            "B shoots, the lightning flashes, and no rumbles or quick Kong swapping.";
+    } else {
+        text =
+            "As close to the original N64 game as possible:\n\n"
+            "- The original camera (Free Cam) and controls, with the C buttons on the right stick\n"
+            "- The original resolution, cutscene borders, draw distance and lightning flashes\n"
+            "- No movement changes, jump help or rumbles\n"
+            "- The bottom screen shows information only";
+    }
+    text += "\n\nYou can change any single option later in Settings.";
+    if (!first_launch) {
+        text += " The app restarts to apply this.";
+        if (ultramodern::is_game_started()) {
+            text += " Anything since your last save will be lost.";
+        }
+    }
     recompui::open_choice_prompt(
-        "Choose Your Experience",
-        "Modern: the Modern Camera, walking in first person, smoother movement, jump help and feel rumbles, "
-        "sharp widescreen graphics and quick Kong swapping.\n\n"
-        "Classic: as close to the original N64 game as possible.\n\n"
-        "The app restarts to apply your choice." + unsaved,
-        "Modern",
-        "Cancel",
-        []() {
-            dk64_android_apply_experience(1);
-            dk64_android_restart_to_launcher();
+        name,
+        text,
+        std::string("Use ") + name,
+        "Back",
+        [experience, first_launch]() {
+            dk64_android_apply_experience(experience);
+            if (!first_launch) {
+                dk64_android_restart_to_launcher();
+            }
         },
-        []() {},
+        [first_launch]() {
+            dk64_experience_later([first_launch]() { dk64_android_experience_chooser(first_launch); });
+        },
         recompui::ButtonStyle::Primary,
         recompui::ButtonStyle::Tertiary,
-        true
+        false
     );
-    recompui::set_prompt_extra_button("Classic", []() {
-        dk64_android_apply_experience(0);
-        dk64_android_restart_to_launcher();
-    }, recompui::ButtonStyle::Secondary);
+}
+
+extern "C" void dk64_android_experience_chooser(int first_launch) {
+    auto pick = [first_launch](int experience) {
+        return [experience, first_launch]() {
+            dk64_experience_later([experience, first_launch]() { dk64_experience_details(experience, first_launch); });
+        };
+    };
+    recompui::open_choice_prompt(
+        first_launch ? "How do you want to play?" : "Choose Your Experience",
+        "Modern: everything new - the Modern Camera, walking in first person, modern controls and smoother movement.\n\n"
+        "Enhanced: the original game with sharp widescreen graphics and the Modern Camera.\n\n"
+        "Classic: as close to the original N64 game as possible.\n\n"
+        "Pick one to see what it includes.",
+        "Modern",
+        first_launch ? "Classic" : "Cancel",
+        pick(1),
+        first_launch ? std::function<void()>(pick(0)) : std::function<void()>([]() {}),
+        recompui::ButtonStyle::Primary,
+        first_launch ? recompui::ButtonStyle::Secondary : recompui::ButtonStyle::Tertiary,
+        false
+    );
+    recompui::set_prompt_extra_button("Enhanced", pick(3), recompui::ButtonStyle::Secondary);
+    if (!first_launch) {
+        recompui::set_prompt_extra_button("Classic", pick(0), recompui::ButtonStyle::Secondary);
+    }
+}
+
+void dk64_android_choose_experience() {
+    dk64_android_experience_chooser(0);
 }
 
 namespace recompui::config {
@@ -1675,6 +1799,7 @@ namespace recompui::config {
         static const std::vector<recomp::config::ConfigOptionEnumOption> experience_options = {
             {0u, "Classic", "Classic"},
             {1u, "Modern", "Modern"},
+            {3u, "Enhanced", "Enhanced"},
             {2u, "Custom", "Custom"},
         };
         config.add_enum_option(
@@ -1686,6 +1811,7 @@ namespace recompui::config {
             "<recomp-color primary>Modern</recomp-color>: Analog Camera on the right stick, gyro aiming, the device's resolution, "
             "anti-aliasing, quick Kong swapping (Tag Anywhere and Touch Kong Swap), button icons that match your controller "
             "and haptic feedback.<br />"
+            "<recomp-color primary>Enhanced</recomp-color>: Modern's graphics, cutscenes, camera and control layout, with the original gameplay.<br />"
             "<recomp-color primary>Custom</recomp-color>: keeps whatever you've set yourself.<br />"
             "Each option can still be changed afterwards.",
             experience_options,
@@ -1694,7 +1820,7 @@ namespace recompui::config {
         config.add_option_change_callback(experience_option,
             [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
                 const uint32_t value = std::get<uint32_t>(cur);
-                if (context == recomp::config::OptionChangeContext::Permanent && !applying_experience && value < 2u) {
+                if (context == recomp::config::OptionChangeContext::Permanent && !applying_experience && (value < 2u || value == 3u)) {
                     dk64_android_apply_experience(int(value));
                 }
             });

@@ -550,18 +550,20 @@ index 6de7a94..7e5c496 100644
                      recompui::hide_all_contexts();
                  }
 diff --git a/recompui/src/base/ui_state.cpp b/recompui/src/base/ui_state.cpp
-index 277a421..a987bdf 100644
+index 277a421..d82d83a 100644
 --- a/recompui/src/base/ui_state.cpp
 +++ b/recompui/src/base/ui_state.cpp
-@@ -5,6 +5,7 @@
+@@ -4,7 +4,9 @@
+ #else
  #include <SDL2/SDL_video.h>
  #endif
++#include <atomic>
  #include <chrono>
 +#include <cmath>
  
  #include "rt64_render_hooks.h"
  
-@@ -35,6 +36,13 @@
+@@ -35,6 +37,13 @@
  
  static std::atomic_bool cursor_enabled = true;
  
@@ -575,7 +577,7 @@ index 277a421..a987bdf 100644
  void recompui::open_quit_game_prompt() {
      recompui::open_choice_prompt(
          "Are you sure you want to quit?",
-@@ -49,6 +57,12 @@ void recompui::open_quit_game_prompt() {
+@@ -49,6 +58,12 @@ void recompui::open_quit_game_prompt() {
          recompui::ButtonStyle::Tertiary,
          true
      );
@@ -588,7 +590,7 @@ index 277a421..a987bdf 100644
  }
  
  static std::string primary_font = "";
-@@ -278,6 +292,9 @@ public:
+@@ -278,6 +293,9 @@ public:
          recompui::init_styling(recompui::file::get_asset_path("recomp.rcss"));
          recompui::init_launcher_menu();
          recompui::init_prompt_context();
@@ -598,7 +600,7 @@ index 277a421..a987bdf 100644
          recompui::AssignPlayersModal::init();
          recompui::config::init_modal();
      }
-@@ -580,6 +597,31 @@ bool check_menu_button_pressed(int profile_index, recompinput::GameInput input,
+@@ -580,6 +598,31 @@ bool check_menu_button_pressed(int profile_index, recompinput::GameInput input,
      return false;
  }
  
@@ -630,7 +632,38 @@ index 277a421..a987bdf 100644
  int cont_button_to_key(SDL_ControllerButtonEvent& button) {
      int player1_profile = recompinput::profiles::get_input_profile_for_player(0, recompinput::InputDevice::Controller);
  
-@@ -694,6 +736,59 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+@@ -617,6 +660,20 @@ int cont_axis_to_key(SDL_ControllerAxisEvent& axis, float value) {
+     return 0;
+ }
+ 
++#ifdef __ANDROID__
++// Android: whether a menu is taking input, kept up to date by the UI's own thread (draw_hook,
++// show / hide), for Java's UI thread (the touch controls) to read without the UI lock. The UI
++// thread can't wait for that lock: the launcher's buttons run with it held, and Load ROM's file
++// picker then waits for Java's UI thread (a deadlock, a black screen on the first ROM import).
++static std::atomic<bool> android_capturing_input{ true };
++static void android_publish_capturing() {
++    android_capturing_input.store(ui_state && ui_state->is_context_capturing_input(), std::memory_order_relaxed);
++}
++extern "C" int recompui_android_capturing_input() {
++    return android_capturing_input.load(std::memory_order_relaxed) ? 1 : 0;
++}
++#endif
++
+ void apply_background_input_mode() {
+     static bool initialized = false;
+     static bool last_input_mode = false;
+@@ -661,6 +718,9 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+     }
+ 
+     std::lock_guard lock{ ui_state_mutex };
++#ifdef __ANDROID__
++    android_publish_capturing();
++#endif
+ 
+     SDL_Event cur_event{};
+ 
+@@ -694,6 +754,59 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
              }
          }
  
@@ -690,7 +723,7 @@ index 277a421..a987bdf 100644
          if (!all_input_is_disabled) {
              bool is_mouse_input = false;
              // Implement some additional behavior for specific events on top of what RmlUi normally does with them.
-@@ -731,6 +826,7 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+@@ -731,6 +844,7 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
              case SDL_EventType::SDL_CONTROLLERBUTTONDOWN: {
                  int sdl_key = cont_button_to_key(cur_event.cbutton);
                  if (context_capturing_input && sdl_key) {
@@ -698,7 +731,7 @@ index 277a421..a987bdf 100644
                      ui_state->context->ProcessKeyDown(convert_sdl_to_rml(sdl_key), 0);
                      latest_controller_key_pressed = sdl_key;
                      next_repeat_time = clock::now() + start_repeat_delay;
-@@ -776,7 +872,8 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+@@ -776,7 +890,8 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
                          non_mouse_interacted = true;
                          int sdl_key = cont_axis_to_key(cur_event.caxis, axis_value);
                          if (context_capturing_input && sdl_key) {
@@ -708,7 +741,7 @@ index 277a421..a987bdf 100644
                              latest_controller_key_pressed = sdl_key;
                              next_repeat_time = clock::now() + start_repeat_delay;
                          }
-@@ -787,8 +884,11 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+@@ -787,8 +902,11 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
                  else if (*await_stick_return && fabsf(axis_value) < 0.15f) {
                      *await_stick_return = false;
                      // Stop pressing the current key if the axis that was released was the one triggering key presses.
@@ -722,7 +755,7 @@ index 277a421..a987bdf 100644
                          latest_controller_key_pressed = SDLK_UNKNOWN;
                      }
                  }
-@@ -838,15 +938,32 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+@@ -838,15 +956,32 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
              }
  
              if (open_config) {
@@ -755,7 +788,7 @@ index 277a421..a987bdf 100644
              ui_state->context->ProcessKeyDown(convert_sdl_to_rml(latest_controller_key_pressed), 0);
              next_repeat_time += repeat_rate;
          }
-@@ -870,7 +987,14 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
+@@ -870,7 +1005,14 @@ void draw_hook(plume::RenderCommandList* command_list, plume::RenderFramebuffer*
          int height = swap_chain_framebuffer->getHeight();
  
          // Scale the UI based on the window size with 1080 vertical resolution as the reference point.
@@ -769,6 +802,44 @@ index 277a421..a987bdf 100644
 +#endif
  
          ui_state->render_interface.start(command_list, width, height);
+ 
+@@ -915,6 +1057,9 @@ void recompui::show_context(ContextId context, std::string_view param) {
+ 
+         // TODO call the context's on_show callback with the param.
+         ui_state->show_context(context);
++#ifdef __ANDROID__
++        android_publish_capturing();
++#endif
+     }
+     if (prev_context != ContextId::null()) {
+         prev_context.open();
+@@ -932,6 +1077,9 @@ void recompui::hide_context(ContextId context) {
+         std::lock_guard lock{ ui_state_mutex };
+ 
+         ui_state->hide_context(context);
++#ifdef __ANDROID__
++        android_publish_capturing();
++#endif
+     }
+     if (prev_context != ContextId::null()) {
+         prev_context.open();
+@@ -948,6 +1096,9 @@ void recompui::hide_all_contexts() {
+     if (ui_state) {
+         ui_state->hide_all_contexts();
+     }
++#ifdef __ANDROID__
++    android_publish_capturing();
++#endif
+ }
+ 
+ bool recompui::is_context_shown(ContextId context) {
+@@ -960,6 +1111,7 @@ bool recompui::is_context_shown(ContextId context) {
+     return ui_state->is_context_shown(context);
+ }
+ 
++
+ bool recompui::is_context_capturing_input() {
+     std::lock_guard lock{ui_state_mutex};
  
 diff --git a/recompui/src/composites/ui_menu_bar.cpp b/recompui/src/composites/ui_menu_bar.cpp
 new file mode 100644
@@ -1226,19 +1297,21 @@ index 294c371..f9bee82 100644
      void mod_toggled(bool enabled);
      void mod_selected(uint32_t mod_index);
 diff --git a/recompui/src/composites/ui_prompt.cpp b/recompui/src/composites/ui_prompt.cpp
-index 56a0b70..fd57e2c 100644
+index 56a0b70..77a85a6 100644
 --- a/recompui/src/composites/ui_prompt.cpp
 +++ b/recompui/src/composites/ui_prompt.cpp
-@@ -14,6 +14,8 @@ struct {
+@@ -14,6 +14,10 @@ struct {
      recompui::Element* prompt_controls;
      recompui::Button* confirm_button;
      recompui::Button* cancel_button;
-+    recompui::Button* extra_button;   // Android: a third choice (Main Menu on the quit prompt)
++    recompui::Button* extra_button;   // Android: more choices (Main Menu on the quit prompt...)
 +    std::function<void()> extra_action;
++    recompui::Button* extra_button2;
++    std::function<void()> extra_action2;
      std::function<void()> confirm_action;
      std::function<void()> cancel_action;
      std::mutex mutex;
-@@ -31,6 +33,18 @@ void run_confirm_callback() {
+@@ -31,6 +35,30 @@ void run_confirm_callback() {
      recompui::hide_context(prompt_state.ui_context);
  }
  
@@ -1254,10 +1327,22 @@ index 56a0b70..fd57e2c 100644
 +    recompui::hide_context(prompt_state.ui_context);
 +}
 +
++void run_extra_callback2() {
++    std::function<void()> extra_action;
++    {
++        std::lock_guard lock{ prompt_state.mutex };
++        extra_action = std::move(prompt_state.extra_action2);
++    }
++    if (extra_action) {
++        extra_action();
++    }
++    recompui::hide_context(prompt_state.ui_context);
++}
++
  void run_cancel_callback() {
      std::function<void()> cancel_action;
      {
-@@ -115,6 +129,11 @@ void recompui::init_prompt_context() {
+@@ -115,6 +143,16 @@ void recompui::init_prompt_context() {
      prompt_state.confirm_button->set_min_width(185.0f, Unit::Dp);
      prompt_state.confirm_button->add_pressed_callback(run_confirm_callback);
  
@@ -1266,41 +1351,58 @@ index 56a0b70..fd57e2c 100644
 +    prompt_state.extra_button->add_pressed_callback(run_extra_callback);
 +    prompt_state.extra_button->set_display(Display::None);
 +
++    prompt_state.extra_button2 = context.create_element<Button>(prompt_state.prompt_controls, "", ButtonStyle::Secondary);
++    prompt_state.extra_button2->set_min_width(150.0f, Unit::Dp);
++    prompt_state.extra_button2->add_pressed_callback(run_extra_callback2);
++    prompt_state.extra_button2->set_display(Display::None);
++
      prompt_state.cancel_button = context.create_element<Button>(prompt_state.prompt_controls, "", ButtonStyle::Danger);
      prompt_state.cancel_button->set_min_width(185.0f, Unit::Dp);
      prompt_state.cancel_button->add_pressed_callback(run_cancel_callback);
-@@ -166,6 +185,8 @@ void recompui::open_choice_prompt(
+@@ -166,6 +204,10 @@ void recompui::open_choice_prompt(
      prompt_state.prompt_controls->set_display(Display::Flex);
      prompt_state.confirm_button->set_display(Display::Flex);
      prompt_state.cancel_button->set_display(Display::Flex);
 +    prompt_state.extra_button->set_display(Display::None);
 +    prompt_state.extra_action = nullptr;
++    prompt_state.extra_button2->set_display(Display::None);
++    prompt_state.extra_action2 = nullptr;
      prompt_state.confirm_button->set_text(confirm_label_text);
      prompt_state.cancel_button->set_text(cancel_label_text);
      prompt_state.confirm_action = confirm_action;
-@@ -202,6 +223,8 @@ void recompui::open_info_prompt(
+@@ -202,6 +244,10 @@ void recompui::open_info_prompt(
      prompt_state.prompt_controls->set_display(Display::Flex);
      prompt_state.confirm_button->set_display(Display::None);
      prompt_state.cancel_button->set_display(Display::Flex);
 +    prompt_state.extra_button->set_display(Display::None);
 +    prompt_state.extra_action = nullptr;
++    prompt_state.extra_button2->set_display(Display::None);
++    prompt_state.extra_action2 = nullptr;
      prompt_state.cancel_button->set_text(okay_label_text);
      prompt_state.confirm_action = {};
      prompt_state.cancel_action = okay_action;
-@@ -263,3 +286,18 @@ bool recompui::is_prompt_open() {
+@@ -263,3 +309,26 @@ bool recompui::is_prompt_open() {
  
  	return recompui::is_context_shown(prompt_state.ui_context);
  }
 +
-+// Adds a third button (between the other two) to the prompt just opened.
++// Adds another button (between the other two) to the prompt just opened; up to two.
 +void recompui::set_prompt_extra_button(const std::string& label_text, std::function<void()> action, ButtonStyle variant) {
 +    std::lock_guard lock{ prompt_state.mutex };
 +    ContextId prev_context = try_close_current_context();
 +    prompt_state.ui_context.open();
-+    prompt_state.extra_button->set_text(label_text);
-+    prompt_state.extra_button->apply_button_style(variant);
-+    prompt_state.extra_button->set_display(Display::Flex);
-+    prompt_state.extra_action = std::move(action);
++    const bool second = prompt_state.extra_action != nullptr;
++    recompui::Button *button = second ? prompt_state.extra_button2 : prompt_state.extra_button;
++    button->set_text(label_text);
++    button->apply_button_style(variant);
++    button->set_display(Display::Flex);
++    if (second) {
++        prompt_state.extra_action2 = std::move(action);
++        prompt_state.extra_button->set_min_width(150.0f, Unit::Dp);
++    } else {
++        prompt_state.extra_action = std::move(action);
++        prompt_state.extra_button->set_min_width(185.0f, Unit::Dp);
++    }
 +    prompt_state.ui_context.close();
 +    if (prev_context != ContextId::null()) {
 +        prev_context.open();

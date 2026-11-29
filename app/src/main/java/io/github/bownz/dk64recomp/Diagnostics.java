@@ -60,6 +60,15 @@ final class Diagnostics {
         return dir;
     }
 
+    /** Adds a line to this run's log (logs/session.txt), for steps that happen in Java. */
+    static void note(Context c, String line) {
+        Log.i(TAG, line);
+        try (java.io.FileWriter w = new java.io.FileWriter(new File(logDir(c), "session.txt"), true)) {
+            w.write(line + "\n");
+        } catch (java.io.IOException ignored) {
+        }
+    }
+
     /** Called once per game start, before the native side opens session.txt. */
     static void rotateLogs(Context c) {
         File dir = logDir(c);

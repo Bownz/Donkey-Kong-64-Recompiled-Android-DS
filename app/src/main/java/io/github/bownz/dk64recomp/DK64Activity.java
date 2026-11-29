@@ -803,6 +803,7 @@ public class DK64Activity extends SDLActivity
                 }
             });
 
+            startPickWatchdog(pickLatch);
             try {
                 pickLatch.await();
             } catch (InterruptedException e) {
@@ -874,6 +875,7 @@ public class DK64Activity extends SDLActivity
             return;
         }
 
+        Diagnostics.note(this, "File picker: result " + resultCode + (data == null ? " (no data)" : ""));
         if (resultCode != RESULT_OK || data == null) {
             finishPick(null);
             return;
@@ -894,20 +896,63 @@ public class DK64Activity extends SDLActivity
             StringBuilder paths = new StringBuilder();
             for (Uri uri : uris) {
                 try {
-                    File file = storage.directFileFor(uri);
+                    Diagnostics.note(this, "File picker: reading " + uri);
+                    File file = storage != null ? storage.directFileFor(uri) : null;
                     if (file == null) {
                         file = importDocument(uri);
                     }
+                    Diagnostics.note(this, "File picker: using " + file + " (" + file.length() + " bytes)");
                     if (paths.length() > 0) {
                         paths.append('\n');
                     }
                     paths.append(file.getAbsolutePath());
-                } catch (IOException e) {
+                } catch (IOException | RuntimeException e) {
                     Log.e(TAG, "Could not import " + uri, e);
+                    Diagnostics.note(this, "File picker: could not import " + uri + ": " + e);
                 }
             }
             finishPick(paths.length() > 0 ? paths.toString() : null);
         }, "dk64-import").start();
+    }
+
+    /**
+     * While the file picker is open: every 5 s (for a minute), checks the UI thread still runs
+     * what's posted to it, and if not, writes where every thread is to the session log. (A
+     * first ROM import could hang on a black screen, with the picker's result never arriving.)
+     */
+    private void startPickWatchdog(final CountDownLatch latch) {
+        new Thread(() -> {
+            final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+            for (int i = 0; i < 12 && latch.getCount() > 0; i++) {
+                final CountDownLatch beat = new CountDownLatch(1);
+                main.post(beat::countDown);
+                boolean ok;
+                try {
+                    ok = beat.await(3, java.util.concurrent.TimeUnit.SECONDS);
+                    Thread.sleep(2000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                if (latch.getCount() == 0) {
+                    return;
+                }
+                Diagnostics.note(this, "File picker: still waiting (" + ((i + 1) * 5) + " s), UI thread " + (ok ? "responding" : "NOT responding"));
+                if (!ok || i == 2) {
+                    StringBuilder sb = new StringBuilder("File picker: threads\n");
+                    for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+                        sb.append("  ").append(e.getKey().getName()).append(" (").append(e.getKey().getState()).append(")\n");
+                        StackTraceElement[] st = e.getValue();
+                        for (int k = 0; k < Math.min(st.length, 14); k++) {
+                            sb.append("      at ").append(st[k]).append('\n');
+                        }
+                    }
+                    Diagnostics.note(this, sb.toString());
+                    if (!ok) {
+                        return;
+                    }
+                }
+            }
+        }, "dk64-pick-watchdog").start();
     }
 
     private void finishPick(String result) {

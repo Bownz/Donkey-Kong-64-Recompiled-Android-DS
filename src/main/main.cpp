@@ -913,7 +913,8 @@ void on_launcher_init(recompui::LauncherMenu *menu) {
 // modes to choose from), start the game as the Start Game option would.
 #ifdef __ANDROID__
 extern "C" int dk64_android_experience_chosen();
-extern "C" void dk64_android_apply_experience(int modern);
+extern "C" void dk64_android_apply_experience(int experience);
+extern "C" void dk64_android_experience_chooser(int first_launch);
 extern "C" int dk64_android_last_run_crashed();
 extern "C" int dk64_android_take_show_launcher_once();
 
@@ -922,20 +923,7 @@ static bool ask_for_experience() {
     if (dk64_android_experience_chosen()) {
         return false;
     }
-    recompui::open_choice_prompt(
-        "How do you want to play?",
-        "Modern: Analog Camera on the right stick, gyro aiming, sharp full-resolution graphics "
-        "with anti-aliasing, and quick Kong swapping. "
-        "Classic: the N64 as it was, with the original controls, camera and resolution. "
-        "You can change this later in Settings > Gameplay > Choose Experience, or any single option on its own.",
-        "Modern",
-        "Classic",
-        []() { dk64_android_apply_experience(1); },
-        []() { dk64_android_apply_experience(0); },
-        recompui::ButtonStyle::Primary,
-        recompui::ButtonStyle::Secondary,
-        false
-    );
+    dk64_android_experience_chooser(1);   // (config.cpp: pick, then confirm)
     return true;
 }
 #endif
