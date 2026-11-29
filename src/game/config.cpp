@@ -367,6 +367,7 @@ void dk64_android_choose_experience();   // (below)
 extern "C" void dk64_android_set_button_icons(int enabled);
 extern "C" int dk64_android_has_second_screen();
 extern "C" void dk64_android_edit_touch_layout();
+extern "C" void dk64_android_share_log();
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
 struct CombinedOption {
@@ -1197,8 +1198,15 @@ void dk64::init_config() {
         // pick Modern or Classic, then confirm, and the app restarts with it applied.
         Entry experience; experience.kind = Kind::Button; experience.text = "Choose Experience";
         experience.description = "Set up the whole game at once, the modern way or as it was on the N64. "
-            "You pick one, confirm, and the app restarts with it applied. Any single option can still be changed afterwards.";
+            "You pick Modern, Enhanced or Classic, see what it includes and confirm, and the app restarts with it applied. Any single option can still be changed afterwards.";
         experience.on_press = []() { dk64_android_choose_experience(); };
+
+        // Share Log: the log of this run and the last one, for problem reports (also reachable
+        // from the launcher's Settings, so it works when the game won't start).
+        Entry share; share.kind = Kind::Button; share.text = "Share Log";
+        share.description = "Share the app's log (this run and the last one) to report a problem. "
+            "It has the game's technical output and your device model, nothing personal.";
+        share.on_press = []() { dk64_android_share_log(); };
 
         recompui::config::create_layout_tab("Gameplay", "gameplay", {
             experience,
@@ -1213,6 +1221,7 @@ void dk64::init_config() {
             option(g, keys::lightning_flashes),
             header("Storage"),
             files,
+            share,
         }, { g, d });
     }
 
