@@ -1,8 +1,24 @@
 diff --git a/src/audio/aaudio/SDL_aaudio.c b/src/audio/aaudio/SDL_aaudio.c
-index 93bcaf3..63c8a5b 100644
+index 93bcaf3..5c46481 100644
 --- a/src/audio/aaudio/SDL_aaudio.c
 +++ b/src/audio/aaudio/SDL_aaudio.c
-@@ -116,6 +116,12 @@ static int aaudio_OpenDevice(_THIS, const char *devname)
+@@ -48,6 +48,15 @@ static AAUDIO_Data ctx;
+ static SDL_AudioDevice *audioDevice = NULL;
+ static SDL_AudioDevice *captureDevice = NULL;
+ 
++/* DK64 Android: the audio thread can replace a device's stream (RecoverAAudioDevice, after a
++   failed write: e.g. Android took the low latency stream while the app was in the background)
++   while the event thread pauses / resumes it or checks it (aaudio_DetectBrokenPlayState, right
++   after a resume). The stream was then used after AAudioStream_close freed it: "Pure virtual
++   function called!" on switching back to the game. All of those now hold this lock. */
++static SDL_mutex *stream_lock = NULL;
++#define STREAM_LOCK() do { if (stream_lock) SDL_LockMutex(stream_lock); } while (0)
++#define STREAM_UNLOCK() do { if (stream_lock) SDL_UnlockMutex(stream_lock); } while (0)
++
+ static int aaudio_LoadFunctions(AAUDIO_Data *data)
+ {
+ #define SDL_PROC(ret, func, params)                                                             \
+@@ -116,6 +125,12 @@ static int aaudio_OpenDevice(_THIS, const char *devname)
      }
  
      ctx.AAudioStreamBuilder_setErrorCallback(ctx.builder, aaudio_errorCallback, private);
@@ -15,7 +31,7 @@ index 93bcaf3..63c8a5b 100644
  
      LOGI("AAudio Try to open %u hz %u bit chan %u %s samples %u",
           this->spec.freq, SDL_AUDIO_BITSIZE(this->spec.format),
-@@ -156,6 +162,21 @@ static int aaudio_OpenDevice(_THIS, const char *devname)
+@@ -156,6 +171,21 @@ static int aaudio_OpenDevice(_THIS, const char *devname)
  
      private->frame_size = this->spec.channels * (SDL_AUDIO_BITSIZE(this->spec.format) / 8);
  
@@ -37,7 +53,7 @@ index 93bcaf3..63c8a5b 100644
      res = ctx.AAudioStream_requestStart(private->stream);
      if (res != AAUDIO_OK) {
          LOGI("SDL Failed AAudioStream_requestStart %d iscapture:%d", res, iscapture);
-@@ -238,6 +259,9 @@ static int RebuildAAudioStream(SDL_AudioDevice *device)
+@@ -238,6 +268,9 @@ static int RebuildAAudioStream(SDL_AudioDevice *device)
      }
  
      ctx.AAudioStreamBuilder_setErrorCallback(ctx.builder, aaudio_errorCallback, hidden);
@@ -47,7 +63,37 @@ index 93bcaf3..63c8a5b 100644
  
      LOGI("AAudio Try to reopen %u hz %u bit chan %u %s samples %u",
           device->spec.freq, SDL_AUDIO_BITSIZE(device->spec.format),
-@@ -300,15 +324,28 @@ static void aaudio_PlayDevice(_THIS)
+@@ -281,18 +314,24 @@ static int RebuildAAudioStream(SDL_AudioDevice *device)
+ static int RecoverAAudioDevice(SDL_AudioDevice *device)
+ {
+     struct SDL_PrivateAudioData *hidden = device->hidden;
+-    AAudioStream *stream = hidden->stream;
++    AAudioStream *stream;
++    int result = 0;
+ 
++    STREAM_LOCK();
++    stream = hidden->stream;
+     /* attempt to build a new stream, in case there's a new default device. */
+     hidden->stream = NULL;
+-    ctx.AAudioStream_requestStop(stream);
+-    ctx.AAudioStream_close(stream);
++    if (stream) {
++        ctx.AAudioStream_requestStop(stream);
++        ctx.AAudioStream_close(stream);
++    }
+ 
+     if (RebuildAAudioStream(device) < 0) {
+-        return -1;  // oh well, we tried.
++        result = -1;  // oh well, we tried.
+     }
++    STREAM_UNLOCK();
+ 
+-    return 0;
++    return result;
+ }
+ 
+ 
+@@ -300,15 +339,36 @@ static void aaudio_PlayDevice(_THIS)
  {
      struct SDL_PrivateAudioData *private = this->hidden;
      aaudio_result_t res;
@@ -65,6 +111,16 @@ index 93bcaf3..63c8a5b 100644
 +    const int64_t timeoutNanoseconds = 100 * 1000 * 1000; /* 100 ms per attempt */
 +    int32_t written = 0;
 +    int attempts = 0;
++    if (!private->stream) {
++        /* An earlier rebuild failed: try again (Android may have given the stream back). */
++        RecoverAAudioDevice(this);
++        if (!private->stream) {
++            SDL_Delay(10);
++            return;
+         }
+-    } else {
+-        LOGI("SDL AAudio play: %d frames, wanted:%d frames", (int)res, private->mixlen / private->frame_size);
++    }
 +    while (written < total_frames && attempts < 4) {
 +        res = ctx.AAudioStream_write(private->stream, private->mixbuf + written * private->frame_size,
 +                                     total_frames - written, timeoutNanoseconds);
@@ -74,9 +130,7 @@ index 93bcaf3..63c8a5b 100644
 +                return;  /* oh well, we went down hard. */
 +            }
 +            return;
-         }
--    } else {
--        LOGI("SDL AAudio play: %d frames, wanted:%d frames", (int)res, private->mixlen / private->frame_size);
++        }
 +        if (res == 0) {
 +            attempts++; /* Timed out without progress (stream paused or stalled). */
 +        }
@@ -84,6 +138,74 @@ index 93bcaf3..63c8a5b 100644
      }
  
  #if 0
+@@ -408,6 +468,9 @@ static SDL_bool aaudio_Init(SDL_AudioDriverImpl *impl)
+     impl->OnlyHasDefaultCaptureDevice = SDL_FALSE;
+ 
+     /* this audio target is available. */
++    if (!stream_lock) {
++        stream_lock = SDL_CreateMutex();
++    }
+     LOGI("SDL aaudio_Init OK");
+     return SDL_TRUE;
+ 
+@@ -435,6 +498,7 @@ void aaudio_PauseDevices(void)
+     if (audioDevice && audioDevice->hidden) {
+         SDL_LockMutex(audioDevice->mixer_lock);
+         private = (struct SDL_PrivateAudioData *)audioDevice->hidden;
++        STREAM_LOCK();
+         if (private->stream) {
+             aaudio_result_t res = ctx.AAudioStream_requestPause(private->stream);
+             if (res != AAUDIO_OK) {
+@@ -442,6 +506,7 @@ void aaudio_PauseDevices(void)
+                 SDL_SetError("%s : %s", __func__, ctx.AAudio_convertResultToText(res));
+             }
+         }
++        STREAM_UNLOCK();
+     }
+ 
+     if (captureDevice && captureDevice->hidden) {
+@@ -465,13 +530,17 @@ void aaudio_ResumeDevices(void)
+     struct SDL_PrivateAudioData *private;
+     if (audioDevice && audioDevice->hidden) {
+         private = (struct SDL_PrivateAudioData *)audioDevice->hidden;
++        STREAM_LOCK();
+         if (private->stream) {
+             aaudio_result_t res = ctx.AAudioStream_requestStart(private->stream);
+             if (res != AAUDIO_OK) {
++                /* e.g. disconnected while in the background: the audio thread's next write
++                   fails and rebuilds the stream. */
+                 LOGI("SDL Failed AAudioStream_requestStart %d", res);
+                 SDL_SetError("%s : %s", __func__, ctx.AAudio_convertResultToText(res));
+             }
+         }
++        STREAM_UNLOCK();
+         SDL_UnlockMutex(audioDevice->mixer_lock);
+     }
+ 
+@@ -505,8 +574,10 @@ SDL_bool aaudio_DetectBrokenPlayState(void)
+     }
+ 
+     private = audioDevice->hidden;
++    STREAM_LOCK();
+     stream = private->stream;
+     if (!stream) {
++        STREAM_UNLOCK();
+         return SDL_FALSE;
+     }
+ 
+@@ -516,10 +587,12 @@ SDL_bool aaudio_DetectBrokenPlayState(void)
+         /* AAudioStream_getTimestamp() will also return AAUDIO_ERROR_INVALID_STATE while the stream is still initially starting. But we only care if it silently went invalid while playing. */
+         if (currentState == AAUDIO_STREAM_STATE_STARTED) {
+             LOGI("SDL aaudio_DetectBrokenPlayState: detected invalid audio device state: AAudioStream_getTimestamp result=%d, framePosition=%lld, timeNanoseconds=%lld, getState=%d", (int)res, (long long)framePosition, (long long)timeNanoseconds, (int)currentState);
++            STREAM_UNLOCK();
+             return SDL_TRUE;
+         }
+     }
+ 
++    STREAM_UNLOCK();
+     return SDL_FALSE;
+ }
+ 
 diff --git a/src/audio/aaudio/SDL_aaudiofuncs.h b/src/audio/aaudio/SDL_aaudiofuncs.h
 index c2fff18..2f02ba6 100644
 --- a/src/audio/aaudio/SDL_aaudiofuncs.h
