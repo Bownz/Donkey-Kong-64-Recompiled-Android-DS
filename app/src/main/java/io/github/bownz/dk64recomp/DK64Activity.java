@@ -10,6 +10,7 @@ import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Build;
+import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.OpenableColumns;
@@ -81,8 +82,42 @@ public class DK64Activity extends SDLActivity
     // Lifecycle
     // ------------------------------------------------------------------------------
 
+    // Screen Orientation (Settings > Gameplay): locked keeps the game in landscape, either way up
+    // (the sensor picks); otherwise SDL follows the device's auto-rotate, portrait too. Kept in
+    // preferences too, so it's in force from the start, before the game's settings load.
+    private static volatile boolean landscapeLock = false;
+    private static final String PREF_LANDSCAPE_LOCK = "landscape_lock";
+
+    /** Called by the game when the Screen Orientation option is set ("1" locked, "0" not). */
+    public String setLandscapeLock(String on) {
+        final boolean lock = "1".equals(on);
+        landscapeLock = lock;
+        getSharedPreferences("dk64", MODE_PRIVATE).edit().putBoolean(PREF_LANDSCAPE_LOCK, lock).apply();
+        runOnUiThread(() -> {
+            if (lock) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            } else {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+            }
+        });
+        return null;
+    }
+
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        if (landscapeLock) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            return;
+        }
+        super.setOrientationBis(w, h, resizable, hint);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        landscapeLock = getSharedPreferences("dk64", MODE_PRIVATE).getBoolean(PREF_LANDSCAPE_LOCK, false);
+        if (landscapeLock) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        }
         // Must finish before SDL starts the native thread, which happens in super.onCreate
         // and later lifecycle callbacks.
         extractAssetsIfNeeded();

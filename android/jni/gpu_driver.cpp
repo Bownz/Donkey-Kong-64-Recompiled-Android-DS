@@ -237,6 +237,13 @@ namespace {
     }
 }
 
+// Screen Orientation (config.cpp): 1 keeps the game in landscape (either way up), 0 follows
+// the device's auto-rotate.
+extern "C" void dk64_android_set_landscape_lock(int locked) {
+    const std::string arg = locked ? "1" : "0";
+    call_activity("setLandscapeLock", "(Ljava/lang/String;)Ljava/lang/String;", &arg);
+}
+
 // The launcher's Share Log option (main.cpp): the share sheet with this and the last run's log.
 extern "C" void dk64_android_share_log() {
     call_activity("shareLog", "()Ljava/lang/String;", nullptr);

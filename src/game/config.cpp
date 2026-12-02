@@ -368,6 +368,7 @@ extern "C" void dk64_android_set_button_icons(int enabled);
 extern "C" int dk64_android_has_second_screen();
 extern "C" void dk64_android_edit_touch_layout();
 extern "C" void dk64_android_share_log();
+extern "C" void dk64_android_set_landscape_lock(int locked);
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
 struct CombinedOption {
@@ -558,6 +559,25 @@ static void add_dual_screen_options(recomp::config::Config &config) {
         });
 
     // In-game button icons (text boxes, menus) drawn as the controller's own buttons.
+    // Screen Orientation: lock to landscape (either way up), or follow the device's auto-rotate.
+    static const std::string orientation_option = "android_screen_orientation";
+    static EnumOptionVector orientation_options = {
+        {0u, "Auto", "Auto-rotate"},
+        {1u, "Landscape", "Landscape"},
+    };
+    config.add_enum_option(
+        orientation_option,
+        "Screen Orientation",
+        "<recomp-color primary>Landscape</recomp-color> keeps the game sideways (it still flips to whichever way up you hold it). "
+        "<recomp-color primary>Auto-rotate</recomp-color> follows your device's rotation setting, portrait too.",
+        orientation_options,
+        0u
+    );
+    config.add_option_change_callback(orientation_option,
+        [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+            dk64_android_set_landscape_lock(std::get<uint32_t>(cur) == 1u ? 1 : 0);
+        });
+
     static const std::string button_icons_option = "android_button_icons";
     static EnumOptionVector button_icons_options = {
         {0u, "Off", "Off"},
@@ -1219,6 +1239,8 @@ void dk64::init_config() {
             option(g, keys::story_skip),
             option(g, keys::skip_launcher),
             option(g, keys::lightning_flashes),
+            header("Screen"),
+            option(d, "android_screen_orientation"),
             header("Storage"),
             files,
             share,
