@@ -13,10 +13,10 @@ index 1961e29..8193aae 100644
      float get_input_analog(int controller_num, const InputField& field);
      float get_input_analog(int controller_num, const std::span<const InputField> fields);
 diff --git a/recompinput/include/recompinput/input_types.h b/recompinput/include/recompinput/input_types.h
-index f5ed6c0..917eceb 100644
+index f5ed6c0..d38d6cb 100644
 --- a/recompinput/include/recompinput/input_types.h
 +++ b/recompinput/include/recompinput/input_types.h
-@@ -37,10 +37,23 @@ namespace recompinput {
+@@ -37,10 +37,25 @@ namespace recompinput {
          DEFINE_INPUT(TAB_LEFT_MENU, 0, "Tab Left (Menu)") \
          DEFINE_INPUT(TAB_RIGHT_MENU, 0, "Tab Right (Menu)")
  
@@ -30,7 +30,9 @@ index f5ed6c0..917eceb 100644
 +        DEFINE_INPUT(Z_INSTRUMENT, 0, "Instrument (with Z)") \
 +        DEFINE_INPUT(Z_FAIRY_CAMERA, 0, "Fairy Camera (with Z)") \
 +        DEFINE_INPUT(Z_GUN, 0, "Gun (with Z)") \
-+        DEFINE_INPUT(Z_ORANGE, 0, "Orange (with Z)")
++        DEFINE_INPUT(Z_ORANGE, 0, "Orange (with Z)") \
++        DEFINE_INPUT(SCOPE_ZOOM_OUT, 0, "Scope Zoom Out") \
++        DEFINE_INPUT(SCOPE_ZOOM_IN, 0, "Scope Zoom In")
 +
      #define DEFINE_ALL_INPUTS() \
          DEFINE_N64_AXIS_INPUTS() \
@@ -41,7 +43,7 @@ index f5ed6c0..917eceb 100644
  
      #define DEFINE_INPUT(name, value, readable) name,
      // - Enum containing every recomp input.
-@@ -68,6 +81,13 @@ namespace recompinput {
+@@ -68,6 +83,13 @@ namespace recompinput {
  
      
      // A single input. Combines the source of the input (see InputType) and a specific key/button/axis.
@@ -344,7 +346,7 @@ index c6786e6..73eda2e 100644
      default:
          return recompinput::unknown_device_input;
 diff --git a/recompinput/src/profiles.cpp b/recompinput/src/profiles.cpp
-index c89956e..3ff72de 100644
+index c89956e..4fc5349 100644
 --- a/recompinput/src/profiles.cpp
 +++ b/recompinput/src/profiles.cpp
 @@ -371,6 +371,21 @@ namespace recompinput {
@@ -369,7 +371,7 @@ index c89956e..3ff72de 100644
      bool profiles::get_n64_input(int player_index, uint16_t* buttons_out, float* x_out, float* y_out) {
          uint16_t cur_buttons = 0;
          float cur_x = 0.0f;
-@@ -401,10 +416,55 @@ namespace recompinput {
+@@ -401,10 +416,58 @@ namespace recompinput {
              int profile_index_kb = players::is_single_player_mode() ? profiles::get_sp_keyboard_profile_index() : players_input_profile_indices[player_index].second;
              check_buttons(profile_index_cont);
              check_buttons(profile_index_kb);
@@ -389,6 +391,9 @@ index c89956e..3ff72de 100644
 +                    actions |= recompinput::get_input_digital(player_index, mappings[(size_t)GameInput::Z_FAIRY_CAMERA]) ? 256u : 0u;
 +                    actions |= recompinput::get_input_digital(player_index, mappings[(size_t)GameInput::Z_GUN]) ? 512u : 0u;
 +                    actions |= recompinput::get_input_digital(player_index, mappings[(size_t)GameInput::Z_ORANGE]) ? 1024u : 0u;
++                    // 8192 / 16384: the sniper scope's zoom out / in (C-Left / C-Right on the N64).
++                    actions |= recompinput::get_input_digital(player_index, mappings[(size_t)GameInput::SCOPE_ZOOM_OUT]) ? 8192u : 0u;
++                    actions |= recompinput::get_input_digital(player_index, mappings[(size_t)GameInput::SCOPE_ZOOM_IN]) ? 16384u : 0u;
 +                }
 +                // 32: the right stick pressed in (R3) itself, whatever it's bound to.
 +                actions |= recompinput::get_input_digital(player_index, InputField::controller_digital(SDL_CONTROLLER_BUTTON_RIGHTSTICK)) ? 32u : 0u;
@@ -1934,7 +1939,7 @@ index 0561657..06088b1 100644
  
      std::string_view get_type_name() override { return "ConfigOptionEnum"; }
 diff --git a/recompui/src/config/ui_config_page_controls.cpp b/recompui/src/config/ui_config_page_controls.cpp
-index f379a6f..89f77e3 100644
+index f379a6f..5caf576 100644
 --- a/recompui/src/config/ui_config_page_controls.cpp
 +++ b/recompui/src/config/ui_config_page_controls.cpp
 @@ -1,4 +1,5 @@
@@ -2032,7 +2037,7 @@ index f379a6f..89f77e3 100644
  void ConfigPageControls::create_game_input_contexts() {
      game_input_sections.n64.contexts.clear();
      game_input_sections.menu.contexts.clear();
-@@ -204,6 +260,53 @@ void ConfigPageControls::create_game_input_contexts() {
+@@ -204,6 +260,58 @@ void ConfigPageControls::create_game_input_contexts() {
              recompinput::get_game_input_clearable(input)
          };
  
@@ -2062,6 +2067,11 @@ index f379a6f..89f77e3 100644
 +                    continue;   // Classic: no one-press moves (Z + the C buttons, as on the N64)
 +                }
 +                group = 5;
++            } else if (input == GI::SCOPE_ZOOM_OUT || input == GI::SCOPE_ZOOM_IN) {
++                if (!actions) {
++                    continue;   // Classic: C-Left / C-Right, as on the N64
++                }
++                group = 1;   // View
 +            } else if (recompinput::get_game_input_is_menu(input)) {
 +                group = 6;
 +            } else if (input == GI::C_UP || input == GI::C_DOWN || input == GI::C_LEFT || input == GI::C_RIGHT) {
@@ -2086,7 +2096,7 @@ index f379a6f..89f77e3 100644
          if (recompinput::get_game_input_is_menu(input)) {
              game_input_sections.menu.contexts.push_back(input_ctx);
          } else {
-@@ -229,6 +332,9 @@ void ConfigPageControls::process_event(const Event &e) {
+@@ -229,6 +337,9 @@ void ConfigPageControls::process_event(const Event &e) {
              last_update_index = update_index;
              render_all();
          }
@@ -2096,7 +2106,7 @@ index f379a6f..89f77e3 100644
          queue_update();
          break;
      default:
-@@ -357,6 +463,17 @@ void ConfigPageControls::render_body_mappings() {
+@@ -357,6 +468,17 @@ void ConfigPageControls::render_body_mappings() {
          body->get_right()->clear_children();
          description_container = context.create_element<Element>(body->get_right(), 0, "p", true);
          description_container->set_text("");
@@ -2114,7 +2124,7 @@ index f379a6f..89f77e3 100644
      }
  }
  
-@@ -460,6 +577,12 @@ void ConfigPageControls::on_edit_player_profile(int player_index) {
+@@ -460,6 +582,12 @@ void ConfigPageControls::on_edit_player_profile(int player_index) {
      }
  }
  
@@ -2127,7 +2137,7 @@ index f379a6f..89f77e3 100644
  void ConfigPageControls::render_footer() {
      if (multiplayer_enabled && !multiplayer_view_mappings) {
          hide_footer();
-@@ -473,7 +596,17 @@ void ConfigPageControls::render_footer() {
+@@ -473,7 +601,17 @@ void ConfigPageControls::render_footer() {
      {
          auto footer_left = footer->get_left();
          footer_left->clear_children();
@@ -2145,7 +2155,7 @@ index f379a6f..89f77e3 100644
              keyboard_toggle = context.create_element<IconToggle>(footer_left, "icons/Cont.svg", "icons/Keyboard.svg", ToggleSize::Large);
              keyboard_toggle->set_checked(single_player_show_keyboard_mappings);
              keyboard_toggle->add_checked_callback([this](bool checked) {
-@@ -520,6 +653,59 @@ void ConfigPageControls::render_control_mappings() {
+@@ -520,6 +658,59 @@ void ConfigPageControls::render_control_mappings() {
  
          game_input_rows.clear();
  
@@ -2205,7 +2215,7 @@ index f379a6f..89f77e3 100644
          create_game_input_contexts();
          set_current_profile_index();
  
-@@ -669,7 +855,330 @@ void ConfigPageControls::on_option_hover(recompinput::GameInput input_id) {
+@@ -669,7 +860,330 @@ void ConfigPageControls::on_option_hover(recompinput::GameInput input_id) {
              description_container->set_text("");
          }
      }

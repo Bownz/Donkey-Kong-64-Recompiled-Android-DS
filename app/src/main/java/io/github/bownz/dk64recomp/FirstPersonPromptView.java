@@ -21,7 +21,7 @@ import android.view.View;
  */
 final class FirstPersonPromptView extends View {
     private static final float TEXT_X = 252f, TEXT_X_PHOTO = 190f,   // (status & 4: the camera)
-            ROW_SHOOT = 200f, ROW_EXIT = 214f;
+            ROW_ZOOM = 186f, ROW_SHOOT = 200f, ROW_EXIT = 214f;
     private static final float ROW_HEIGHT = 10f;   // the text's height, game units
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -30,7 +30,7 @@ final class FirstPersonPromptView extends View {
     private Typeface promptFont;
 
     private int status;
-    private String[] glyphs = { "", "" };
+    private String[] glyphs = { "", "", "", "" };   // exit, shoot, zoom out, zoom in
     private long glyphsAt;
 
     FirstPersonPromptView(Context context) {
@@ -59,7 +59,7 @@ final class FirstPersonPromptView extends View {
             long t = android.os.SystemClock.uptimeMillis();
             if ((now & 1) != 0 && t - glyphsAt > 2000) {   // the mapping can change in the menu
                 String[] icons = GameState.buttonIcons();
-                glyphs = new String[] { icons[0], icons[1] };
+                glyphs = new String[] { icons[0], icons[1], icons[6], icons[7] };
                 glyphsAt = t;
                 invalidate();
             }
@@ -96,15 +96,24 @@ final class FirstPersonPromptView extends View {
         if ((status & 2) != 0) {
             drawGlyph(canvas, s, ROW_SHOOT, glyphs[1], "R");
         }
+        if ((status & 16) != 0) {   // the sniper scope's zoom: [out][in] ZOOM
+            drawGlyph(canvas, s, ROW_ZOOM, glyphs[3], "R", 0);
+            drawGlyph(canvas, s, ROW_ZOOM, glyphs[2], "L", 1);
+        }
     }
 
     private float hudTop, hudRight;
 
     // The glyph ending just left of the text, centred on its row.
     private void drawGlyph(Canvas canvas, float s, float row, String glyph, String fallback) {
+        drawGlyph(canvas, s, row, glyph, fallback, 0);
+    }
+
+    // shift: how many glyphs further left (a second button on the same row).
+    private void drawGlyph(Canvas canvas, float s, float row, String glyph, String fallback, int shift) {
         {
             float size = ROW_HEIGHT * 1.6f * s;
-            float textLeft = hudRight - ((320f - ((status & 4) != 0 ? TEXT_X_PHOTO : TEXT_X)) * s);
+            float textLeft = hudRight - ((320f - ((status & 4) != 0 ? TEXT_X_PHOTO : TEXT_X)) * s) - shift * (size + 1f * s);
             float mid = hudTop + (row + (ROW_HEIGHT / 2f)) * s;
             if (ButtonIcons.draw(canvas, getContext(), glyph, textLeft - (3f * s) - size / 2f, mid, size)) {
                 return;
@@ -116,7 +125,7 @@ final class FirstPersonPromptView extends View {
         glyphPaint.setTextSize(ROW_HEIGHT * 1.5f * s);
         float textLeft = hudRight - ((320f - ((status & 4) != 0 ? TEXT_X_PHOTO : TEXT_X)) * s);
         float w = glyphPaint.measureText(text);
-        float x = textLeft - (3f * s) - w;
+        float x = textLeft - (3f * s) - w - shift * (ROW_HEIGHT * 1.6f * s + 1f * s);
         float mid = hudTop + (row + (ROW_HEIGHT / 2f)) * s;
         Paint.FontMetrics fm = glyphPaint.getFontMetrics();
         canvas.drawText(text, x, mid - ((fm.ascent + fm.descent) / 2f), glyphPaint);

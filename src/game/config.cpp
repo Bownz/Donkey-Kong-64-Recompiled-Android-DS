@@ -369,6 +369,7 @@ extern "C" int dk64_android_has_second_screen();
 extern "C" void dk64_android_edit_touch_layout();
 extern "C" void dk64_android_share_log();
 extern "C" void dk64_android_set_landscape_lock(int locked);
+extern "C" int dk64_android_control_preset();
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
 struct CombinedOption {
@@ -1094,6 +1095,8 @@ static void set_control_descriptions() {
     recompinput::set_game_input_description(recompinput::GameInput::Z_FAIRY_CAMERA, "While holding Z, takes out the fairy camera (the N64's Z + C Down).");
     recompinput::set_game_input_description(recompinput::GameInput::Z_GUN, "While holding Z, takes out (or puts away) your Kong's gun (the N64's Z + C Left).");
     recompinput::set_game_input_description(recompinput::GameInput::Z_ORANGE, "While holding Z, throws an orange (the N64's Z + C Right).");
+    recompinput::set_game_input_description(recompinput::GameInput::SCOPE_ZOOM_OUT, "With the Sniper Scope, aiming in first person: hold to zoom out (the N64's C Left).");
+    recompinput::set_game_input_description(recompinput::GameInput::SCOPE_ZOOM_IN, "With the Sniper Scope, aiming in first person: hold to zoom in (the N64's C Right).");
     recompinput::set_game_input_description(recompinput::GameInput::GUN, "Takes out your Kong's gun in one press (the same as Z + C Left), or puts it away.");
     recompinput::set_game_input_description(recompinput::GameInput::ORANGE, "Throws an orange in one press (the same as Z + C Right).");
     recompinput::set_game_input_description(recompinput::GameInput::FAIRY_CAMERA, "Takes out the fairy camera in one press (the same as Z + C Down). Press it again, or B, to put it away.");
@@ -1301,6 +1304,29 @@ void dk64::init_config() {
             out << "done\n";
         }
     }
+    // Once: a Modern layout set up before the scope zoom inputs existed gets them on the
+    // shoulder buttons (out on L, in on R). Clearing them afterwards sticks.
+    {
+        const std::filesystem::path marker = recomp::get_config_path() / "scope_zoom_defaults.txt";
+        if (!std::filesystem::exists(marker) && dk64_android_control_preset() == 1) {
+            using namespace recompinput;
+            const int profile = profiles::get_sp_controller_profile_index();
+            bool any = false;
+            for (size_t i = 0; profile >= 0 && i < num_bindings_per_input; i++) {
+                any = any || profiles::get_input_binding(profile, GameInput::SCOPE_ZOOM_OUT, i).input_type != InputType::None ||
+                    profiles::get_input_binding(profile, GameInput::SCOPE_ZOOM_IN, i).input_type != InputType::None;
+            }
+            if (profile >= 0 && !any) {
+                profiles::set_input_binding(profile, GameInput::SCOPE_ZOOM_OUT, 0, InputField::controller_digital(SDL_CONTROLLER_BUTTON_LEFTSHOULDER));
+                profiles::set_input_binding(profile, GameInput::SCOPE_ZOOM_IN, 0, InputField::controller_digital(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER));
+                profiles::save_controls_config(recomp::get_config_path() / (recompui::config::controls::id + ".json"));
+            }
+            if (profile >= 0) {
+                std::ofstream out{ marker };
+                out << "done\n";
+            }
+        }
+    }
 #endif
 
 }
@@ -1355,6 +1381,8 @@ extern "C" const char *dk64_android_control_action_name(int input) {
         case GI::Z_FAIRY_CAMERA: return "Fairy Camera";
         case GI::Z_GUN: return "Gun";
         case GI::Z_ORANGE: return "Orange";
+        case GI::SCOPE_ZOOM_OUT: return "Scope Zoom Out";
+        case GI::SCOPE_ZOOM_IN: return "Scope Zoom In";
         case GI::C_LEFT: return "C Left";
         case GI::C_RIGHT: return "C Right";
         case GI::GUN: return "Gun (one press)";
@@ -1450,6 +1478,8 @@ static void dk64_apply_layout_table(int profile, int modern) {
         { GameInput::Z_FAIRY_CAMERA, {{ InputField::controller_analog(SDL_CONTROLLER_AXIS_RIGHTY, true), InputField{} }} },
         { GameInput::Z_GUN, {{ InputField::controller_analog(SDL_CONTROLLER_AXIS_RIGHTX, false), InputField{} }} },
         { GameInput::Z_ORANGE, {{ InputField::controller_analog(SDL_CONTROLLER_AXIS_RIGHTX, true), InputField{} }} },
+        { GameInput::SCOPE_ZOOM_OUT, {{ InputField::controller_digital(SDL_CONTROLLER_BUTTON_LEFTSHOULDER), InputField{} }} },
+        { GameInput::SCOPE_ZOOM_IN, {{ InputField::controller_digital(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER), InputField{} }} },
     };
     static const std::pair<GameInput, std::array<InputField, 2>> classic_table[] = {
         { GameInput::Y_AXIS_POS, {{ InputField::controller_analog(SDL_CONTROLLER_AXIS_LEFTY, false), InputField{} }} },
@@ -1478,6 +1508,8 @@ static void dk64_apply_layout_table(int profile, int modern) {
         { GameInput::Z_FAIRY_CAMERA, {{ InputField{}, InputField{} }} },
         { GameInput::Z_GUN, {{ InputField{}, InputField{} }} },
         { GameInput::Z_ORANGE, {{ InputField{}, InputField{} }} },
+        { GameInput::SCOPE_ZOOM_OUT, {{ InputField{}, InputField{} }} },
+        { GameInput::SCOPE_ZOOM_IN, {{ InputField{}, InputField{} }} },
     };
     if (modern) {
         for (const auto &row : modern_table) {
@@ -1537,7 +1569,8 @@ extern "C" void dk64_android_apply_control_preset(int modern) {
             // Z + C Right. (Instrument and Fairy Camera start unassigned.)
             for (size_t b = 0; b < num_bindings_per_input; b++) {
                 for (GameInput shortcut : { GameInput::INSTRUMENT, GameInput::FAIRY_CAMERA, GameInput::GUN, GameInput::ORANGE,
-                                            GameInput::Z_INSTRUMENT, GameInput::Z_FAIRY_CAMERA, GameInput::Z_GUN, GameInput::Z_ORANGE }) {
+                                            GameInput::Z_INSTRUMENT, GameInput::Z_FAIRY_CAMERA, GameInput::Z_GUN, GameInput::Z_ORANGE,
+                                            GameInput::SCOPE_ZOOM_OUT, GameInput::SCOPE_ZOOM_IN }) {
                     profiles::set_input_binding(profile, shortcut, b, InputField{});
                 }
             }
@@ -1549,10 +1582,14 @@ extern "C" void dk64_android_apply_control_preset(int modern) {
             profiles::set_input_binding(profile, GameInput::Z_FAIRY_CAMERA, 0, InputField::controller_analog(SDL_CONTROLLER_AXIS_RIGHTY, true));
             profiles::set_input_binding(profile, GameInput::Z_GUN, 0, InputField::controller_analog(SDL_CONTROLLER_AXIS_RIGHTX, false));
             profiles::set_input_binding(profile, GameInput::Z_ORANGE, 0, InputField::controller_analog(SDL_CONTROLLER_AXIS_RIGHTX, true));
+            // The sniper scope's zoom: the shoulder buttons (out on L, in on R).
+            profiles::set_input_binding(profile, GameInput::SCOPE_ZOOM_OUT, 0, InputField::controller_digital(SDL_CONTROLLER_BUTTON_LEFTSHOULDER));
+            profiles::set_input_binding(profile, GameInput::SCOPE_ZOOM_IN, 0, InputField::controller_digital(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER));
         } else {
             for (size_t b = 0; b < num_bindings_per_input; b++) {
                 for (GameInput shortcut : { GameInput::INSTRUMENT, GameInput::FAIRY_CAMERA, GameInput::GUN, GameInput::ORANGE,
-                                            GameInput::Z_INSTRUMENT, GameInput::Z_FAIRY_CAMERA, GameInput::Z_GUN, GameInput::Z_ORANGE }) {
+                                            GameInput::Z_INSTRUMENT, GameInput::Z_FAIRY_CAMERA, GameInput::Z_GUN, GameInput::Z_ORANGE,
+                                            GameInput::SCOPE_ZOOM_OUT, GameInput::SCOPE_ZOOM_IN }) {
                     profiles::set_input_binding(profile, shortcut, b, InputField{});
                 }
             }

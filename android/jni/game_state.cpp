@@ -827,7 +827,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeButtonGlyphs(JNIEnv* env, jclass
 }
 
 // The button pictures (assets/button_icons, as the in-game prompts draw them) for what presses
-// N64 B, N64 R, and the one-press Instrument, Fairy Camera, Gun and Orange, one name per line;
+// N64 B, N64 R, the one-press Instrument, Fairy Camera, Gun and Orange, and the scope's zoom
+// out / in, one name per line;
 // an empty line for one with no controller button (or no controller).
 std::string dk64_android_input_icon_name(int game_input);   // src/game/recomp_api.cpp
 extern "C" JNIEXPORT jstring JNICALL
@@ -835,7 +836,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeButtonIcons(JNIEnv* env, jclass)
     std::string out;
     for (recompinput::GameInput input : { recompinput::GameInput::B, recompinput::GameInput::R,
             recompinput::GameInput::INSTRUMENT, recompinput::GameInput::FAIRY_CAMERA,
-            recompinput::GameInput::GUN, recompinput::GameInput::ORANGE }) {
+            recompinput::GameInput::GUN, recompinput::GameInput::ORANGE,
+            recompinput::GameInput::SCOPE_ZOOM_OUT, recompinput::GameInput::SCOPE_ZOOM_IN }) {
         out += dk64_android_input_icon_name(static_cast<int>(input));
         out += '\n';
     }
