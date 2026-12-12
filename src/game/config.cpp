@@ -369,6 +369,7 @@ extern "C" int dk64_android_has_second_screen();
 extern "C" void dk64_android_edit_touch_layout();
 extern "C" void dk64_android_share_log();
 extern "C" void dk64_android_set_landscape_lock(int locked);
+extern "C" void dk64_android_set_update_check(int on);
 extern "C" int dk64_android_control_preset();
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
@@ -560,6 +561,22 @@ static void add_dual_screen_options(recomp::config::Config &config) {
         });
 
     // In-game button icons (text boxes, menus) drawn as the controller's own buttons.
+    // Check for Updates: once a day at start, the app looks at the latest release on GitHub and
+    // offers it if it's newer (UpdateCheck.java).
+    static const std::string update_check_option = "android_update_check";
+    config.add_enum_option(
+        update_check_option,
+        "Check for Updates",
+        "Once a day when the app starts, look on GitHub for a newer release and offer to download it. "
+        "Only the public release page is read; nothing about you or your game is sent.",
+        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
+        1u
+    );
+    config.add_option_change_callback(update_check_option,
+        [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+            dk64_android_set_update_check(std::get<uint32_t>(cur) == 1u ? 1 : 0);
+        });
+
     // Screen Orientation: lock to landscape (either way up), or follow the device's auto-rotate.
     static const std::string orientation_option = "android_screen_orientation";
     static EnumOptionVector orientation_options = {
@@ -1244,6 +1261,7 @@ void dk64::init_config() {
             option(g, keys::lightning_flashes),
             header("Screen"),
             option(d, "android_screen_orientation"),
+            option(d, "android_update_check"),
             header("Storage"),
             files,
             share,

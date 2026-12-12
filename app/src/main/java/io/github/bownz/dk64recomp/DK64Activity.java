@@ -88,6 +88,12 @@ public class DK64Activity extends SDLActivity
     private static volatile boolean landscapeLock = false;
     private static final String PREF_LANDSCAPE_LOCK = "landscape_lock";
 
+    /** Called by the game when the Check for Updates option is set ("1" on, "0" off). */
+    public String setUpdateCheck(String on) {
+        UpdateCheck.setEnabled(this, "1".equals(on));
+        return null;
+    }
+
     /** Called by the game when the Screen Orientation option is set ("1" locked, "0" not). */
     public String setLandscapeLock(String on) {
         final boolean lock = "1".equals(on);
@@ -129,6 +135,7 @@ public class DK64Activity extends SDLActivity
         crashedLastRun = lastCrash != null;
 
         super.onCreate(savedInstanceState);
+        UpdateCheck.maybeCheck(this);   // a newer release on GitHub (once a day, off in Settings)
 
         configureWindow();
         offerCrashReport(lastCrash);
