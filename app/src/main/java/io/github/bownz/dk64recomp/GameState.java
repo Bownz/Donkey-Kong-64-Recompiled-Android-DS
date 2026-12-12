@@ -271,7 +271,7 @@ final class GameState {
      * presses N64 B, N64 R, and the one-press Instrument, Fairy Camera, Gun and Orange.
      */
     static String[] buttonIcons() {
-        String[] out = { "", "", "", "", "", "" };
+        String[] out = { "", "", "", "", "", "", "", "" };   // ... zoom out, zoom in
         try {
             String s = nativeButtonIcons();
             String[] parts = (s == null ? "" : s).split("\n", -1);

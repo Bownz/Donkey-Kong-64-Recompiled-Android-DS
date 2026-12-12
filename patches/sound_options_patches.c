@@ -1083,6 +1083,7 @@ static u16 fp_last_raw = 0;
 // FirstPersonPromptView.java).
 #define FP_TEXT_X 252
 #define FP_TEXT_X_PHOTO 190   // the camera: left of the film count (HUD x 290, its icon 19.5 left)
+#define FP_ROW_ZOOM 186    // the sniper scope: ZOOM, with zoom out / in glyphs
 #define FP_ROW_SHOOT 200
 #define FP_ROW_EXIT 214
 
@@ -1101,6 +1102,19 @@ static u8 fp_in_photo = FALSE;   // the camera is out (with Walk in First Person
 // in the input mapping): B shoots / takes the photo instead of leaving, nothing is put on ZR,
 // and no prompts are shown (the touch first person and camera buttons leave).
 static u8 touch_ctl = FALSE;
+// The sniper scope's zoom (Configure Inputs > Scope Zoom Out / In, Modern: L / R): held this
+// frame (1 out, 2 in), from recomp_get_extra_actions bits 8192 / 16384.
+static u8 scope_zoom = 0;
+static u8 fp_scope_zoomed = FALSE;   // our first person view zoomed in (reset on leaving)
+
+void func_global_asm_80604CBC(Actor* arg0, s16 arg1, u8 arg2, u8 arg3, u8 arg4, u8 arg5, f32 arg6, s8 arg7);   // a looping sound on an actor
+void func_global_asm_80605314(Actor *arg0, u8 arg1);   // ...and stopping it
+
+// The sniper scope is on the gun (Funky's upgrade: weapon bit 4) and the zoom has inputs
+// (the Modern layout; Classic has C-Left / C-Right).
+static u8 fp_scope_available(void) {
+    return (D_global_asm_807FD568 != NULL) && (D_global_asm_807FD568[2] & 4) && (recomp_get_extra_actions() & 64);
+}
 
 static Gfx *fp_draw_prompts(Gfx *dl, Actor *unused) {
     gSPDisplayList(dl++, &D_1000118);
@@ -1114,6 +1128,9 @@ static Gfx *fp_draw_prompts(Gfx *dl, Actor *unused) {
         dl = printStyledText(dl, 6, FP_TEXT_X_PHOTO * 4, FP_ROW_SHOOT * 4, (u8 *)"PHOTO", 1);
     } else if (fp_gun_out()) {
         dl = printStyledText(dl, 6, FP_TEXT_X * 4, FP_ROW_SHOOT * 4, (u8 *)"SHOOT", 1);
+        if (fp_scope_available()) {
+            dl = printStyledText(dl, 6, FP_TEXT_X * 4, FP_ROW_ZOOM * 4, (u8 *)"ZOOM", 1);
+        }
     }
     dl = printStyledText(dl, 6, (fp_in_photo ? FP_TEXT_X_PHOTO : FP_TEXT_X) * 4, FP_ROW_EXIT * 4, (u8 *)"EXIT", 1);
     dl = popHUD(dl, ALIGN_RIGHT);
@@ -1228,6 +1245,41 @@ static void fp_update(CameraPaad *CaaD) {
             fp_kick = 5.0f;   // a small kick up (First Person Polish)
         }
     }
+    // The sniper scope's zoom (Scope Zoom Out / In held), as the game's own first person does
+    // it (func_global_asm_806EA334 / 806EA460): 1.5 degrees a frame, between 13 (15 in DK
+    // Isles) and the normal 45, with its zoom sound. Back to normal on leaving or putting the
+    // gun away.
+    {
+        static u8 zoom_sound = FALSE;
+        f32 *fov = &character_change_array[cc_player_index].fov_y;
+        u8 can = fp_mode && !fp_in_photo && fp_gun_out() && fp_scope_available();
+        u8 moved = FALSE;
+        if (can && (scope_zoom == 1 || scope_zoom == 2)) {
+            f32 lo = (current_map == MAP_DK_ISLES_OVERWORLD) ? 15.0f : 13.0f;
+            f32 want = *fov + ((scope_zoom == 1) ? 1.5f : -1.5f);
+            if (want > 45.0f) {
+                want = 45.0f;
+            }
+            if (want < lo) {
+                want = lo;
+            }
+            if (want != *fov) {
+                *fov = want;
+                moved = TRUE;
+                fp_scope_zoomed = (want < 44.9f);
+            }
+        } else if (!can && fp_scope_zoomed) {
+            *fov = 45.0f;
+            fp_scope_zoomed = FALSE;
+        }
+        if (moved) {
+            func_global_asm_80604CBC(kong, 0x1F0, 0, 0, 0, 0xFF, 1.0f, -1);
+            zoom_sound = TRUE;
+        } else if (zoom_sound) {
+            func_global_asm_80605314(kong, 0);
+            zoom_sound = FALSE;
+        }
+    }
     // Just left: the game's camera goes behind the Kong too (for the other camera types; the
     // Modern Camera takes this angle when it takes over, modern_camera_frame).
     if (!fp_mode && (fp_behind_yaw >= 0)) {
@@ -1313,7 +1365,7 @@ static void fp_update(CameraPaad *CaaD) {
         }
     }
     recomp_set_fp_status(((fp_mode || fp_in_photo) ? 1 : 0) | (((fp_mode && fp_gun_out()) || fp_in_photo) ? 2 : 0) | (fp_in_photo ? 4 : 0) |
-        (touch_ctl ? 8 : 0));
+        (touch_ctl ? 8 : 0) | ((fp_mode && !fp_in_photo && fp_gun_out() && fp_scope_available()) ? 16 : 0));
 }
 
 // Shoot Gun With: ZR (outside first person): with the gun out, ZR shoots and B puts it away
@@ -2168,6 +2220,7 @@ RECOMP_PATCH u16 func_global_asm_806DFF34(u16 arg0, u16 *arg1) {
         if (!(actions & 64)) {
             actions &= ~(1 | 2 | 4 | 8 | 128 | 256 | 512 | 1024);   // Classic: no one-press or Z moves
         }
+        scope_zoom = ((actions & 64) ? (((actions & 8192) ? 1 : 0) | ((actions & 16384) ? 2 : 0)) : 0);
         pressed = actions & ~lastActions;
         lastActions = actions;
         // The fairy camera only works under the water, not swimming on its surface (bit 2048:
@@ -2221,6 +2274,11 @@ RECOMP_PATCH u16 func_global_asm_806DFF34(u16 arg0, u16 *arg1) {
         }
         if (stripCUp) {
             result &= ~U_CBUTTONS;
+        }
+        // The game's own first person aiming (Kong state 2): the scope zooms with C-Left (out)
+        // and C-Right (in) held, which the Modern layout doesn't have; the zoom inputs give them.
+        if ((call == 0) && (scope_zoom != 0) && (gCurrentPlayer != NULL) && (gCurrentPlayer->control_state == 2)) {
+            bits |= (scope_zoom == 1) ? L_CBUTTONS : (scope_zoom == 2) ? R_CBUTTONS : 0;
         }
         return result | bits;
     }
