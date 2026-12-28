@@ -1513,10 +1513,14 @@ index d1c5273..0f14d91 100644
              pipelineDesc.renderTargetCount = 1;
              pipelineDesc.pipelineLayout = videoInterfaceNearest.pipelineLayout.get();
 diff --git a/src/render/rt64_texture_cache.cpp b/src/render/rt64_texture_cache.cpp
-index 0848f3e..8586467 100644
+index 0848f3e..815215e 100644
 --- a/src/render/rt64_texture_cache.cpp
 +++ b/src/render/rt64_texture_cache.cpp
-@@ -22,6 +22,10 @@
+@@ -19,9 +19,14 @@
+ #include "hle/rt64_workload_queue.h"
+ 
+ #include "rt64_texture_cache.h"
++#include "rt64_texture_dump.h"
  
  #define ONLY_USE_LOW_MIP_CACHE 0
  
@@ -1527,7 +1531,7 @@ index 0848f3e..8586467 100644
  namespace RT64 {
      // ReplacementMap
      
-@@ -337,7 +341,18 @@ namespace RT64 {
+@@ -337,7 +342,18 @@ namespace RT64 {
              const uint64_t MinimumMaxAge = WORKLOAD_QUEUE_SIZE * 2;
              const uint64_t MaximumMaxAge = WORKLOAD_QUEUE_SIZE * 32;
              const uint64_t age = submissionFrame - it->second;
@@ -1546,7 +1550,7 @@ index 0848f3e..8586467 100644
  
              // Evict all entries that are present in the access list and are older than the frame by the specified margin.
              if (age >= maxAge) {
-@@ -967,6 +982,14 @@ namespace RT64 {
+@@ -967,6 +983,14 @@ namespace RT64 {
  
      void TextureCache::uploadThreadLoop() {
          Thread::setCurrentThreadName("RT64 Texture");
@@ -1561,7 +1565,7 @@ index 0848f3e..8586467 100644
  
          uploadThreadRunning = true;
  
-@@ -1070,8 +1093,17 @@ namespace RT64 {
+@@ -1070,8 +1094,17 @@ namespace RT64 {
                      newTexture->format = RenderFormat::R8_UINT;
                      newTexture->width = upload.width;
                      newTexture->height = upload.height;
@@ -1581,7 +1585,7 @@ index 0848f3e..8586467 100644
                      newTexture->bytesTMEM = upload.bytesTMEM;
                      newTexture->loadTile = upload.loadTile;
                      newTexture->tlut = upload.tlut;
-@@ -1105,8 +1137,14 @@ namespace RT64 {
+@@ -1105,8 +1138,14 @@ namespace RT64 {
                          static uint32_t TextureGlobalCounter = 0;
                          TextureDecodeDescriptorSet *descSet = descriptorSets[i].get();
                          dstTexture->format = RenderFormat::R8G8B8A8_UNORM;
@@ -1598,7 +1602,17 @@ index 0848f3e..8586467 100644
                          descSet->setTexture(descSet->TMEM, dstTexture->tmem.get(), RenderTextureLayout::SHADER_READ);
                          descSet->setTexture(descSet->RGBA32, dstTexture->texture.get(), RenderTextureLayout::GENERAL);
                          beforeDecodeBarriers.emplace_back(dstTexture->texture.get(), RenderTextureLayout::GENERAL);
-@@ -1718,6 +1756,54 @@ namespace RT64 {
+@@ -1270,6 +1309,9 @@ namespace RT64 {
+         newUpload.loadTile = loadTile;
+         newUpload.bytesTMEM = (bytes != nullptr) ? std::vector<uint8_t>(bytes, bytes + bytesCount) : std::vector<uint8_t>();
+         newUpload.decodeTMEM = decodeTMEM;
++        if (decodeTMEM) {
++            TextureDump::offer(hash, bytes, bytesCount, width, height, tlut, loadTile);   // (off unless a dump folder is set)
++        }
+ 
+         {
+             std::unique_lock queueLock(uploadQueueMutex);
+@@ -1718,6 +1760,54 @@ namespace RT64 {
          return textureMap.evict(submissionFrame, evictedHashes);
      }
  
@@ -1653,7 +1667,7 @@ index 0848f3e..8586467 100644
      void TextureCache::incrementLock() {
          std::unique_lock lock(textureMapMutex);
          lockCounter++;
-@@ -1730,6 +1816,9 @@ namespace RT64 {
+@@ -1730,6 +1820,9 @@ namespace RT64 {
          if (lockCounter == 0) {
              // Delete evicted textures from texture map.
              for (Texture *texture : textureMap.evictedTextures) {
@@ -1686,6 +1700,307 @@ index 9131697..d215c02 100644
          bool developerMode;
  
          TextureCache(RenderWorker *directWorker, RenderWorker *copyWorker, uint32_t threadCount, const ShaderLibrary *shaderLibrary);
+diff --git a/src/render/rt64_texture_dump.h b/src/render/rt64_texture_dump.h
+new file mode 100644
+index 0000000..a8ee3c1
+--- /dev/null
++++ b/src/render/rt64_texture_dump.h
+@@ -0,0 +1,295 @@
++//
++// RT64: texture dumping for texture packs (DK64 Android port).
++//
++// When a dump folder is set (rt64_set_texture_dump_dir), every texture the game loads is written
++// once to it as <hash>.png (decoded on the CPU the same way TextureDecoder.hlsli does on the
++// GPU), and rt64.json there lists them all with their replacement hashes, so the folder (zipped
++// as an .rtz) is a texture pack of the game's own textures: the base for repainted or restyled
++// packs. It keeps what an earlier run dumped. Off (no folder) by default.
++//
++
++#pragma once
++
++#include <atomic>
++#include <condition_variable>
++#include <cstring>
++#include <algorithm>
++#include <cstdio>
++#include <deque>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <unordered_set>
++#include <vector>
++
++#include <miniz/miniz.h>
++
++#include "xxHash/xxh3.h"
++#include "shared/rt64_f3d_defines.h"
++#include "common/rt64_load_types.h"
++#include "common/rt64_replacement_database.h"
++#include "common/rt64_tmem_hasher.h"
++
++namespace RT64 {
++    namespace TextureDump {
++        static const uint32_t TmemBytes = 0x1000;
++        static const uint32_t TmemPalette = 0x800;
++        static const uint32_t TmemMask8 = 0xFFF;
++        static const uint32_t TmemMask16 = 0x7FF;
++
++        struct Item {
++            uint64_t hash;
++            std::vector<uint8_t> tmem;
++            int width, height;
++            uint32_t tlut;
++            LoadTile loadTile;
++        };
++
++        struct State {
++            std::mutex mutex;
++            std::condition_variable changed;
++            std::deque<Item> queue;
++            std::unordered_set<uint64_t> seen;
++            std::string dir;
++            std::thread thread;
++            bool started = false;
++            ReplacementDatabase db;
++            bool dbLoaded = false;
++        };
++
++        inline State &state() {
++            static State *s = new State();   // never destroyed: its thread waits on it until the process ends
++            return *s;
++        }
++
++        inline std::atomic<bool> &enabled() {
++            static std::atomic<bool> e{ false };
++            return e;
++        }
++
++        // TMEM byte load as TextureDecoder.hlsli's implLoadTMEM (odd rows swap their 32-bit words).
++        inline uint32_t loadTMEM(const uint8_t *tmem, uint32_t relativeAddress, uint32_t maskAddress, uint32_t orAddress, bool oddRow, uint32_t textureStart, uint32_t rowSize) {
++            const uint32_t rowStart = (rowSize > 0) ? ((relativeAddress / rowSize) * rowSize) : 0;
++            const uint32_t wordIndex = (relativeAddress - rowStart) / 4;
++            const uint32_t finalAddress = oddRow ? (textureStart + rowStart + ((wordIndex ^ 1) * 4) + (relativeAddress & 0x3)) : (textureStart + relativeAddress);
++            return tmem[((finalAddress & maskAddress) | orAddress) & TmemMask8];
++        }
++
++        inline uint32_t pack(uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
++            return (r & 0xFF) | ((g & 0xFF) << 8) | ((b & 0xFF) << 16) | ((a & 0xFF) << 24);
++        }
++
++        inline uint32_t fromRGBA16(uint32_t c) {
++            uint32_t r = (c >> 11) & 0x1F, g = (c >> 6) & 0x1F, b = (c >> 1) & 0x1F;
++            return pack((r << 3) | (r >> 2), (g << 3) | (g >> 2), (b << 3) | (b >> 2), (c & 1) ? 255 : 0);
++        }
++
++        inline uint32_t fromIA16(uint32_t c) {
++            uint32_t i = (c >> 8) & 0xFF, a = c & 0xFF;
++            return pack(i, i, i, a);
++        }
++
++        // One texel, as TextureDecoder.hlsli's sampleTMEM.
++        inline uint32_t sample(const uint8_t *tmem, int x, int y, uint32_t siz, uint32_t fmt, uint32_t address, uint32_t stride, uint32_t tlut, uint32_t palette) {
++            const bool oddRow = (y & 1);
++            const bool oddColumn = (x & 1);
++            const bool isRgba32 = (fmt == G_IM_FMT_RGBA) && (siz == G_IM_SIZ_32b);
++            const bool usesTlut = tlut > 0;
++            const uint32_t tmemShift = isRgba32 ? 2 : siz;
++            const uint32_t addressMask = (isRgba32 || usesTlut) ? TmemMask16 : TmemMask8;
++            const uint32_t pixelAddress = y * stride + ((uint32_t(x) << tmemShift) >> 1);
++            const uint32_t v0 = loadTMEM(tmem, pixelAddress + 0, addressMask, 0, oddRow, address, stride);
++            const uint32_t v1 = loadTMEM(tmem, pixelAddress + 1, addressMask, 0, oddRow, address, stride);
++            const uint32_t v4 = (v0 >> (oddColumn ? 0 : 4)) & 0xF;
++            if (usesTlut) {
++                const uint32_t paletteAddress = (siz == G_IM_SIZ_4b) ? (TmemPalette + (palette << 7) + (v4 << 3)) : (TmemPalette + (v0 << 3));
++                const uint32_t value = tmem[(paletteAddress + 1) & TmemMask8] | (tmem[paletteAddress & TmemMask8] << 8);
++                if (tlut == G_TT_RGBA16) {
++                    return fromRGBA16(value);
++                }
++                else if (tlut == G_TT_IA16) {
++                    return fromIA16(value);
++                }
++                return pack(0, 0, 0, 255);
++            }
++            const uint32_t address2 = isRgba32 ? pixelAddress : (pixelAddress + 2);
++            const uint32_t orAddress = isRgba32 ? (TmemBytes >> 1) : 0;
++            const uint32_t v2 = loadTMEM(tmem, address2 + 0, addressMask, orAddress, oddRow, address, stride);
++            const uint32_t v3 = loadTMEM(tmem, address2 + 1, addressMask, orAddress, oddRow, address, stride);
++            switch (siz) {
++            case G_IM_SIZ_4b:
++                if (fmt == G_IM_FMT_CI) {
++                    uint32_t i = (palette << 4) | v4;
++                    return pack(i, i, i, i);
++                }
++                else if (fmt == G_IM_FMT_IA) {
++                    uint32_t i = v4 & 0xE;
++                    i = (i << 4) | (i << 1) | (i >> 2);
++                    return pack(i, i, i, (v4 & 1) ? 255 : 0);
++                }
++                else if ((fmt == G_IM_FMT_I) || (fmt == G_IM_FMT_RGBA)) {
++                    uint32_t i = (v4 << 4) | v4;
++                    return pack(i, i, i, i);
++                }
++                return pack(0, 0, 0, 255);
++            case G_IM_SIZ_8b:
++                if (fmt == G_IM_FMT_IA) {
++                    uint32_t i = (v0 >> 4) & 0xF, a = v0 & 0xF;
++                    return pack((i << 4) | i, (i << 4) | i, (i << 4) | i, (a << 4) | a);
++                }
++                else if ((fmt == G_IM_FMT_I) || (fmt == G_IM_FMT_RGBA) || (fmt == G_IM_FMT_CI)) {
++                    return pack(v0, v0, v0, v0);
++                }
++                return pack(0, 0, 0, 255);
++            case G_IM_SIZ_16b: {
++                const uint32_t v16 = v1 | (v0 << 8);
++                if (fmt == G_IM_FMT_RGBA) {
++                    return fromRGBA16(v16);
++                }
++                else if (fmt == G_IM_FMT_IA) {
++                    return fromIA16(v16);
++                }
++                else if ((fmt == G_IM_FMT_CI) || (fmt == G_IM_FMT_I)) {
++                    return pack(v0, v1, v0, v1);
++                }
++                return pack(0, 0, 0, 255);
++            }
++            case G_IM_SIZ_32b:
++                if (fmt == G_IM_FMT_RGBA) {
++                    return pack(v0, v1, v2, v3);
++                }
++                else if ((fmt == G_IM_FMT_CI) || (fmt == G_IM_FMT_IA) || (fmt == G_IM_FMT_I)) {
++                    return oddColumn ? pack(v0, v1, v0, v1) : pack(v2, v3, v2, v3);
++                }
++                return pack(0, 0, 0, 255);
++            default:
++                return pack(0, 0, 0, 255);
++            }
++        }
++
++        inline void writeDatabase(State &s) {
++            json j;
++            to_json(j, s.db);
++            std::ofstream out(std::filesystem::path(s.dir) / ReplacementDatabaseFilename, std::ios::binary | std::ios::trunc);
++            out << j.dump(2);
++        }
++
++        inline void loadDatabase(State &s) {
++            s.dbLoaded = true;
++            s.db = ReplacementDatabase();
++            s.db.config.autoPath = ReplacementAutoPath::RT64;
++            s.db.config.hashVersion = TMEMHasher::CurrentHashVersion;
++            try {
++                std::ifstream in(std::filesystem::path(s.dir) / ReplacementDatabaseFilename);
++                if (in.good()) {
++                    json j;
++                    in >> j;
++                    from_json(j, s.db);
++                }
++            }
++            catch (...) {
++            }
++            for (const ReplacementTexture &t : s.db.textures) {
++                s.seen.insert(ReplacementDatabase::stringToHash(t.hashes.rt64));
++            }
++        }
++
++        inline void threadLoop() {
++            State &s = state();
++            uint32_t sinceSave = 0;
++            for (;;) {
++                Item item;
++                {
++                    std::unique_lock lock(s.mutex);
++                    if (s.queue.empty() && (sinceSave > 0)) {
++                        writeDatabase(s);
++                        sinceSave = 0;
++                    }
++                    s.changed.wait(lock, [&]() { return !s.queue.empty(); });
++                    item = std::move(s.queue.front());
++                    s.queue.pop_front();
++                }
++
++                const uint32_t address = uint32_t(item.loadTile.tmem) << 3;
++                const uint32_t stride = uint32_t(item.loadTile.line) << 3;
++                std::vector<uint32_t> pixels(size_t(item.width) * item.height);
++                for (int y = 0; y < item.height; y++) {
++                    for (int x = 0; x < item.width; x++) {
++                        pixels[size_t(y) * item.width + x] = sample(item.tmem.data(), x, y, item.loadTile.siz, item.loadTile.fmt, address, stride, item.tlut, item.loadTile.palette);
++                    }
++                }
++
++                const std::string name = ReplacementDatabase::hashToString(item.hash) + ".png";
++                size_t pngSize = 0;
++                void *png = tdefl_write_image_to_png_file_in_memory_ex(pixels.data(), item.width, item.height, 4, &pngSize, 6, MZ_FALSE);
++                if (png != nullptr) {
++                    std::ofstream out(std::filesystem::path(s.dir) / name, std::ios::binary | std::ios::trunc);
++                    out.write(reinterpret_cast<const char *>(png), std::streamsize(pngSize));
++                    mz_free(png);
++
++                    std::unique_lock lock(s.mutex);
++                    ReplacementTexture texture;
++                    texture.path = name;
++                    texture.hashes.rt64 = ReplacementDatabase::hashToString(item.hash);
++                    s.db.textures.emplace_back(texture);
++                    if (++sinceSave >= 64) {
++                        writeDatabase(s);
++                        sinceSave = 0;
++                    }
++                }
++            }
++        }
++
++        // Called for each texture the game loads into TMEM (TextureCache::queueGPUUploadTMEM).
++        inline void offer(uint64_t hash, const uint8_t *bytes, int bytesCount, int width, int height, uint32_t tlut, const LoadTile &loadTile) {
++            if (!enabled().load(std::memory_order_relaxed) || (bytes == nullptr) || (width <= 0) || (height <= 0) || (width > 1024) || (height > 1024)) {
++                return;
++            }
++            State &s = state();
++            std::unique_lock lock(s.mutex);
++            if (s.dir.empty()) {
++                return;
++            }
++            if (!s.dbLoaded) {
++                loadDatabase(s);
++            }
++            if (!s.seen.insert(hash).second) {
++                return;
++            }
++            Item item;
++            item.hash = hash;
++            item.tmem.assign(TmemBytes, 0);
++            std::memcpy(item.tmem.data(), bytes, std::min<size_t>(TmemBytes, size_t(bytesCount)));
++            item.width = width;
++            item.height = height;
++            item.tlut = tlut;
++            item.loadTile = loadTile;
++            s.queue.emplace_back(std::move(item));
++            if (!s.started) {
++                s.started = true;
++                s.thread = std::thread(threadLoop);
++                s.thread.detach();
++            }
++            s.changed.notify_all();
++        }
++    };
++};
++
++// Sets the dump folder (created if needed); null or empty turns dumping off.
++extern "C" void rt64_set_texture_dump_dir(const char *dir) {
++    RT64::TextureDump::State &s = RT64::TextureDump::state();
++    std::unique_lock lock(s.mutex);
++    const std::string newDir = (dir != nullptr) ? dir : "";
++    if (newDir != s.dir) {
++        s.dir = newDir;
++        s.dbLoaded = false;
++        s.seen.clear();
++        if (!s.dir.empty()) {
++            std::error_code ec;
++            std::filesystem::create_directories(s.dir, ec);
++        }
++    }
++    RT64::TextureDump::enabled().store(!s.dir.empty(), std::memory_order_relaxed);
++}
 diff --git a/src/shaders/FbCommon.hlsli b/src/shaders/FbCommon.hlsli
 index 973ee67..51aea3b 100644
 --- a/src/shaders/FbCommon.hlsli

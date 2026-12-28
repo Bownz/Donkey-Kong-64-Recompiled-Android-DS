@@ -370,6 +370,7 @@ extern "C" void dk64_android_edit_touch_layout();
 extern "C" void dk64_android_share_log();
 extern "C" void dk64_android_set_landscape_lock(int locked);
 extern "C" void dk64_android_set_update_check(int on);
+extern "C" void rt64_set_texture_dump_dir(const char *dir);   // lib/rt64 (rt64_texture_dump.h)
 extern "C" int dk64_android_control_preset();
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
@@ -575,6 +576,28 @@ static void add_dual_screen_options(recomp::config::Config &config) {
     config.add_option_change_callback(update_check_option,
         [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
             dk64_android_set_update_check(std::get<uint32_t>(cur) == 1u ? 1 : 0);
+        });
+
+    // Dump Textures (for making texture packs): RT64 writes every texture the game loads to
+    // texture_dump/ in the game files folder, with its rt64.json (rt64_texture_dump.h). Off by
+    // default; the tools in tools/texture-packs make a pack (.rtz) of them, or restyle them.
+    static const std::string texture_dump_option = "android_texture_dump";
+    config.add_enum_option(
+        texture_dump_option,
+        "Dump Textures",
+        "For making texture packs: saves every texture the game shows to the texture_dump folder in the game's files, "
+        "as you play (each once). Play through the areas you want, then make a pack from the folder. Leave it off otherwise.",
+        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
+        0u
+    );
+    config.add_option_change_callback(texture_dump_option,
+        [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+            if (std::get<uint32_t>(cur) == 1u) {
+                const std::string dir = (recomp::get_config_path() / "texture_dump").string();
+                rt64_set_texture_dump_dir(dir.c_str());
+            } else {
+                rt64_set_texture_dump_dir(nullptr);
+            }
         });
 
     // Screen Orientation: lock to landscape (either way up), or follow the device's auto-rotate.
@@ -1262,6 +1285,8 @@ void dk64::init_config() {
             header("Screen"),
             option(d, "android_screen_orientation"),
             option(d, "android_update_check"),
+            header("Texture Packs"),
+            option(d, "android_texture_dump"),
             header("Storage"),
             files,
             share,
