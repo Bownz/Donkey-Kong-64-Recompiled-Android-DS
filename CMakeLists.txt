@@ -124,6 +124,9 @@ if (ANDROID AND DEFINED DK64_ANDROID_NCNN_DIR AND DEFINED DK64_ANDROID_ESRGAN_DI
     file(WRITE "${_dk64_models}" "${_dk64_models_text}")
     target_sources(rt64 PRIVATE "${_dk64_models}")
     target_compile_definitions(rt64 PRIVATE RT64_AUTO_HD_NCNN=1)
+    # ncnn asks for -fno-rtti -fno-exceptions on whatever uses it; RT64 needs both.
+    set_target_properties(ncnn PROPERTIES INTERFACE_COMPILE_OPTIONS "")
+    target_include_directories(rt64 PRIVATE "${DK64_ANDROID_NCNN_DIR}/include")
     target_link_libraries(rt64 ncnn)
 endif()
 
