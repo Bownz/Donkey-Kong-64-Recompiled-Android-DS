@@ -36,7 +36,7 @@ static void *alloc_hi(Pool *p, u32 n) { n = (n + 7) & ~7u; if (p->fail || p->hi 
 static void zero(void *d, u32 n) { u8 *b = d; while (n--) *b++ = 0; }
 
 // ---- mesh ----
-typedef struct { int block; u16 c[3]; int iv[3]; int w[3]; int e[3]; u8 dir[3]; u8 curved, degenerate; } Face;
+typedef struct { int block; u16 c[3]; int iv[3]; int w[3]; int e[3]; u8 dir[3]; u8 curved, degenerate, water; u16 wn; } Face;
 typedef struct { int wa, wb; int f[2]; u8 cnt, dir0, bad, smooth, curved, split; V3 o1, o2; } Edge; // o1/o2 = control point offsets from the straight line
 
 typedef struct {
@@ -47,6 +47,7 @@ typedef struct {
     int *fan;            // per corner (f*3+k) union-find parent
     V3 *fann;            // per corner root: accumulated normal
     V3 *fn;              // face normals
+    u8 *wbound;          // per welded vertex: on the edge of a body of water
 } Mesh;
 
 static int uf_find(int *p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
@@ -113,10 +114,9 @@ static V3 edge_point(const Mesh *m, int ei, int i, int N, int from) {
 static s16 rnd16(f32 x) { if (x > 32767) x = 32767; if (x < -32768) x = -32768; return (s16)(x < 0 ? (int)(x - 0.5f) : (int)(x + 0.5f)); }
 
 // ---- output of one face as generated vertices + triangles (indices into the face's own list) ----
-typedef struct { s16 pos[3]; s16 tc[2]; SmSrc src; V3 n; } GV;
-#define MAXGV 64
-#define MAXGT 64
-typedef struct { GV v[MAXGV]; int nv; u8 t[MAXGT][3]; int nt; } FaceOut;
+typedef struct { s16 pos[3]; s16 tc[2]; SmSrc src; V3 n; u8 wave; } GV;
+#define WATER_MAXN 48
+typedef struct { GV *v; int nv, cap; u16 (*t)[3]; int nt, tcap; int *idx; } FaceOut;
 
 static void gv_make(GV *g, Mesh *m, const SmBlock *b, const Face *f, V3 pos, f32 w0, f32 w1, f32 w2) {
     const SmVtx *c0 = &b->vtx[f->c[0]], *c1 = &b->vtx[f->c[1]], *c2 = &b->vtx[f->c[2]];
@@ -130,7 +130,7 @@ static void gv_make(GV *g, Mesh *m, const SmBlock *b, const Face *f, V3 pos, f32
     ws[0] = 255 - i1 - i2; ws[1] = i1; ws[2] = i2;
     for (k = 0; k < 3; k++) { int j; for (j = k + 1; j < 3; j++) if (ws[j] > 0 && (ws[k] == 0 || ids[j] < ids[k])) { u16 ti = ids[k]; int tw = ws[k]; ids[k] = ids[j]; ws[k] = ws[j]; ids[j] = ti; ws[j] = tw; } }
     for (k = 1; k < 3; k++) if (ws[k] == 0) ids[k] = ids[0];
-    g->src.a = ids[0]; g->src.b = ids[1]; g->src.c = ids[2]; g->src.wb = (u8)ws[1]; g->src.wc = (u8)ws[2]; g->src.shade = 255;
+    g->src.a = ids[0]; g->src.b = ids[1]; g->src.c = ids[2]; g->src.wb = (u8)ws[1]; g->src.wc = (u8)ws[2]; g->src.shade = 255; g->wave = 0;
     {   // normal: the corners' smoothed normals blended (just the face's own when it's flat)
         int fi = (int)(f - m->f);
         if (f->curved) {
@@ -140,8 +140,8 @@ static void gv_make(GV *g, Mesh *m, const SmBlock *b, const Face *f, V3 pos, f32
     }
 }
 
-static int fo_add(FaceOut *o, GV *g) { if (o->nv >= MAXGV) return 0; o->v[o->nv] = *g; return o->nv++; }
-static void fo_tri(FaceOut *o, int a, int b, int c) { if (o->nt < MAXGT) { o->t[o->nt][0] = a; o->t[o->nt][1] = b; o->t[o->nt][2] = c; o->nt++; } }
+static int fo_add(FaceOut *o, GV *g) { if (o->nv >= o->cap) return 0; o->v[o->nv] = *g; return o->nv++; }
+static void fo_tri(FaceOut *o, int a, int b, int c) { if (o->nt < o->tcap) { o->t[o->nt][0] = a; o->t[o->nt][1] = b; o->t[o->nt][2] = c; o->nt++; } }
 
 static void face_out(Mesh *m, const SmBlock *b, const Face *f, FaceOut *o) {
     int N = m->p->segments; GV g; int k;
@@ -149,6 +149,28 @@ static void face_out(Mesh *m, const SmBlock *b, const Face *f, FaceOut *o) {
     o->nv = 0; o->nt = 0;
     int split[3]; int anysplit = 0;
     for (k = 0; k < 3; k++) { split[k] = m->e[f->e[k]].split && !f->degenerate; anysplit |= split[k]; }
+    if (f->water) {
+        // a flat grid; points on shared edges come from the edge (so both sides match exactly)
+        int Nw = f->wn, a, bb, row = Nw + 1;
+        for (a = 0; a <= Nw; a++) for (bb = 0; bb <= Nw - a; bb++) {
+            int cc = Nw - a - bb; f32 u = (f32)cc / Nw, v = (f32)a / Nw, w = (f32)bb / Nw; V3 pos; int moving;
+            const Edge *e0 = &m->e[f->e[0]], *e1 = &m->e[f->e[1]], *e2 = &m->e[f->e[2]];
+            #define WOPEN(e) ((e)->cnt == 2 && m->f[(e)->f[0]].water && m->f[(e)->f[1]].water && m->f[(e)->f[0]].wn == m->f[(e)->f[1]].wn)
+            if ((a == 0 && bb == 0) || (a == Nw) || (bb == Nw)) { int ci = (a == Nw) ? 1 : ((bb == Nw) ? 2 : 0); pos = P[ci]; moving = !m->wbound[f->w[ci]]; }
+            else if (bb == 0) { pos = edge_point(m, f->e[0], a, Nw, f->w[0]); moving = WOPEN(e0); }
+            else if (cc == 0) { pos = edge_point(m, f->e[1], bb, Nw, f->w[1]); moving = WOPEN(e1); }
+            else if (a == 0) { pos = edge_point(m, f->e[2], cc, Nw, f->w[2]); moving = WOPEN(e2); }
+            else { pos = vadd(vadd(vmul(P[0], u), vmul(P[1], v)), vmul(P[2], w)); moving = 1; }
+            #undef WOPEN
+            gv_make(&g, m, b, f, pos, u, v, w); g.wave = moving ? 255 : 0;
+            o->idx[a * row + bb] = fo_add(o, &g);
+        }
+        for (a = 0; a < Nw; a++) for (bb = 0; bb < Nw - a; bb++) {
+            fo_tri(o, o->idx[a * row + bb], o->idx[(a + 1) * row + bb], o->idx[a * row + bb + 1]);
+            if (a + bb <= Nw - 2) fo_tri(o, o->idx[(a + 1) * row + bb], o->idx[(a + 1) * row + bb + 1], o->idx[a * row + bb + 1]);
+        }
+        return;
+    }
     if (!anysplit) {
         for (k = 0; k < 3; k++) { gv_make(&g, m, b, f, P[k], k == 0, k == 1, k == 2); fo_add(o, &g); }
         fo_tri(o, 0, 1, 2); return;
@@ -165,7 +187,7 @@ static void face_out(Mesh *m, const SmBlock *b, const Face *f, FaceOut *o) {
         V3 E = vmul(vadd(vadd(vadd(c[0][0], c[0][1]), vadd(c[1][0], c[1][1])), vadd(c[2][0], c[2][1])), 1.0f / 6.0f);
         V3 Vc = vmul(vadd(vadd(P[0], P[1]), P[2]), 1.0f / 3.0f);
         V3 b111 = vadd(E, vmul(vsub(E, Vc), 0.5f));
-        int idx[5][5]; int a, bb;
+        int a, bb, row = N + 1;
         for (a = 0; a <= N; a++) for (bb = 0; bb <= N - a; bb++) {
             int cc = N - a - bb; // weights: corner0 = cc/N, corner1 = a/N, corner2 = bb/N
             f32 u = (f32)cc / N, v = (f32)a / N, w = (f32)bb / N; V3 pos;
@@ -180,11 +202,11 @@ static void face_out(Mesh *m, const SmBlock *b, const Face *f, FaceOut *o) {
                 pos = vadd(pos, vmul(c[2][0], 3 * w * w * u)); pos = vadd(pos, vmul(c[2][1], 3 * w * u * u));
                 pos = vadd(pos, vmul(b111, 6 * u * v * w));
             }
-            gv_make(&g, m, b, f, pos, u, v, w); idx[a][bb] = fo_add(o, &g);
+            gv_make(&g, m, b, f, pos, u, v, w); o->idx[a * row + bb] = fo_add(o, &g);
         }
         for (a = 0; a < N; a++) for (bb = 0; bb < N - a; bb++) {
-            fo_tri(o, idx[a][bb], idx[a + 1][bb], idx[a][bb + 1]);
-            if (a + bb <= N - 2) fo_tri(o, idx[a + 1][bb], idx[a + 1][bb + 1], idx[a][bb + 1]);
+            fo_tri(o, o->idx[a * row + bb], o->idx[(a + 1) * row + bb], o->idx[a * row + bb + 1]);
+            if (a + bb <= N - 2) fo_tri(o, o->idx[(a + 1) * row + bb], o->idx[(a + 1) * row + bb + 1], o->idx[a * row + bb + 1]);
         }
         return;
     }
@@ -328,7 +350,7 @@ static u8 ao_shade_calc(const Bvh *b, V3 p, V3 n) {
 }
 
 // ---- display list writer ----
-typedef struct { u32 *dl; u32 ndl; SmVtx *vtx; SmSrc *src; u32 nv; int dry; Bvh *bvh; GV batch[BATCH]; int nb; u8 tris[BATCH * 4][3]; int nt; } Writer;
+typedef struct { u32 *dl; u32 ndl; SmVtx *vtx; SmSrc *src; u32 nv; int dry; Bvh *bvh; SmWave *wave; u32 nwave; GV batch[BATCH]; int nb; u8 tris[BATCH * 4][3]; int nt; } Writer;
 static void put(Writer *w, u32 a, u32 b) { if (!w->dry) { w->dl[w->ndl * 2] = a; w->dl[w->ndl * 2 + 1] = b; } w->ndl++; }
 static void flush(Writer *w) {
     int i;
@@ -341,6 +363,10 @@ static void flush(Writer *w) {
             w->src[w->nv + i] = g->src; w->src[w->nv + i].shade = ao_shade(w->bvh, v3(g->pos[0], g->pos[1], g->pos[2]), g->n);
         }
     }
+    for (i = 0; i < w->nb; i++) if (w->batch[i].wave) {
+        if (!w->dry) { SmWave *wv = &w->wave[w->nwave]; wv->idx = w->nv + i; wv->y = w->batch[i].pos[1]; wv->amount = w->batch[i].wave; wv->pad = 0; }
+        w->nwave++;
+    }
     put(w, (0x01u << 24) | ((u32)w->nb << 12) | ((u32)w->nb << 1), w->dry ? 0 : sm_phys(&w->vtx[w->nv]));
     w->nv += w->nb;
     for (i = 0; i < w->nt; i += 2) {
@@ -352,7 +378,7 @@ static void flush(Writer *w) {
 }
 static int gv_eq(const GV *a, const GV *b) {
     return a->pos[0] == b->pos[0] && a->pos[1] == b->pos[1] && a->pos[2] == b->pos[2] && a->tc[0] == b->tc[0] && a->tc[1] == b->tc[1] &&
-           a->src.a == b->src.a && a->src.b == b->src.b && a->src.c == b->src.c && a->src.wb == b->src.wb && a->src.wc == b->src.wc;
+           a->src.a == b->src.a && a->src.b == b->src.b && a->src.c == b->src.c && a->src.wb == b->src.wb && a->src.wc == b->src.wc && a->wave == b->wave;
 }
 static void add_tri(Writer *w, const GV *g0, const GV *g1, const GV *g2) {
     const GV *g[3] = { g0, g1, g2 }; int slot[3], k, need = 0, i;
@@ -396,7 +422,7 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool_mem, u3
     Pool pool; Mesh M; Mesh *m = &M; int bi, i, k;
     pool.lo = (u8 *)pool_mem; pool.hi = (u8 *)pool_mem + pool_size; pool.fail = 0;
     zero(m, sizeof(*m)); m->p = p;
-    for (bi = 0; bi < nblocks; bi++) { blocks[bi].new_dl = 0; blocks[bi].new_vtx = 0; blocks[bi].src = 0; blocks[bi].new_count = 0; }
+    for (bi = 0; bi < nblocks; bi++) { blocks[bi].new_dl = 0; blocks[bi].new_vtx = 0; blocks[bi].src = 0; blocks[bi].new_count = 0; blocks[bi].wave = 0; blocks[bi].wave_count = 0; }
 
     // 1. count triangles
     int *face0 = alloc_hi(&pool, sizeof(int) * (nblocks + 1)); u8 *ok = alloc_hi(&pool, nblocks + 1);
@@ -494,6 +520,46 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool_mem, u3
     }
     for (i = 0; i < nf * 3; i++) if (m->fan[i] == i) m->fann[i] = vnorm(m->fann[i]);
 
+    // 5b. moving water: flat, level faces of the see-through passes, grouped into bodies of water
+    m->wbound = alloc_hi(&pool, m->nw + 8);
+    if (pool.fail) return 0;
+    zero(m->wbound, m->nw);
+    int maxwn = 4;
+    if (p->water) {
+        int *wp = alloc_hi(&pool, sizeof(int) * (nf + 1)); f32 *wlen = alloc_hi(&pool, sizeof(f32) * (nf + 1)); int *wcnt = alloc_hi(&pool, sizeof(int) * (nf + 1));
+        if (pool.fail) return 0;
+        for (i = 0; i < nf; i++) {
+            Face *f = &m->f[i]; f32 ny = m->fn[i].y;
+            f->water = !f->degenerate && blocks[f->block].group != 0 && (ny > 0.97f || ny < -0.97f) &&
+                m->wpos[f->w[0]].y == m->wpos[f->w[1]].y && m->wpos[f->w[1]].y == m->wpos[f->w[2]].y;   // water is exactly level
+            wp[i] = i; wlen[i] = 0; wcnt[i] = 0;
+        }
+        for (i = 0; i < m->ne; i++) {
+            Edge *e = &m->e[i];
+            if (e->cnt == 2 && m->f[e->f[0]].water && m->f[e->f[1]].water && blocks[m->f[e->f[0]].block].group == blocks[m->f[e->f[1]].block].group) uf_union(wp, e->f[0], e->f[1]);
+        }
+        for (i = 0; i < nf; i++) {
+            Face *f = &m->f[i]; if (!f->water) continue;
+            int r = uf_find(wp, i); wcnt[r]++;
+            for (k = 0; k < 3; k++) { f32 l = vlen(vsub(m->wpos[f->w[(k + 1) % 3]], m->wpos[f->w[k]])); if (l > wlen[r]) wlen[r] = l; }
+        }
+        for (i = 0; i < nf; i++) {
+            Face *f = &m->f[i]; if (!f->water) continue;
+            int r = uf_find(wp, i), N = (int)(wlen[r] / p->water_spacing + 0.999f);
+            if (N > WATER_MAXN) N = WATER_MAXN;
+            while (N > 1 && N * N * wcnt[r] > p->water_budget) N--;
+            if (N <= 1) { f->water = 0; continue; }
+            f->wn = (u16)N; if (N > maxwn) maxwn = N;
+        }
+        for (i = 0; i < m->ne; i++) {
+            Edge *e = &m->e[i]; int fa = e->f[0], fb = e->f[1];
+            int wa = m->f[fa].water, wb = (fb >= 0) && m->f[fb].water;
+            int open = e->cnt == 2 && wa && wb && m->f[fa].wn == m->f[fb].wn;
+            if ((wa || wb) && !open) { m->wbound[e->wa] = 1; m->wbound[e->wb] = 1; }
+            if (e->cnt > 2) { m->wbound[e->wa] = 1; m->wbound[e->wb] = 1; }
+        }
+    }
+
     // 6. edge curves. Vertices on open or tangled edges are pinned: edges touching them stay straight.
     u8 *pinned = alloc_hi(&pool, m->nw + 8);
     if (pool.fail) return 0;
@@ -503,6 +569,7 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool_mem, u3
         Edge *e = &m->e[i]; e->o1 = e->o2 = v3(0, 0, 0);
         if (!e->smooth) continue;
         if (pinned[e->wa] || pinned[e->wb]) continue;
+        if (m->f[e->f[0]].water || m->f[e->f[1]].water) continue;
         f32 s = p->strength * floor_factor(p, m->fn[e->f[0]].y, m->fn[e->f[1]].y);
         if (s <= 0) continue;
         Face *f = &m->f[e->f[0]]; V3 N0 = v3(0, 0, 0), N1 = v3(0, 0, 0);
@@ -522,7 +589,7 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool_mem, u3
         if (vlen(mid) < 0.75f) { e->o1 = e->o2 = v3(0, 0, 0); continue; }
         e->curved = 1;
     }
-    for (i = 0; i < nf; i++) { Face *f = &m->f[i]; if (f->degenerate) continue; for (k = 0; k < 3; k++) if (m->e[f->e[k]].curved) f->curved = 1; }
+    for (i = 0; i < nf; i++) { Face *f = &m->f[i]; if (f->degenerate || f->water) continue; for (k = 0; k < 3; k++) if (m->e[f->e[k]].curved) f->curved = 1; }
     for (i = 0; i < nf; i++) { Face *f = &m->f[i]; if (f->curved) for (k = 0; k < 3; k++) m->e[f->e[k]].split = 1; }
 
     // 7. soft shadows: a BVH over the solid (first pass) triangles
@@ -549,18 +616,22 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool_mem, u3
     // 8. write each block: a dry run to size it, then for real
     FaceOut *fo = alloc_hi(&pool, sizeof(FaceOut)); Writer *w = alloc_hi(&pool, sizeof(Writer));
     if (pool.fail) return 0;
+    fo->cap = (maxwn + 1) * (maxwn + 2) / 2 + 8; fo->tcap = maxwn * maxwn + 8;
+    fo->v = alloc_hi(&pool, sizeof(GV) * fo->cap); fo->t = alloc_hi(&pool, sizeof(u16) * 3 * fo->tcap); fo->idx = alloc_hi(&pool, sizeof(int) * (maxwn + 1) * (maxwn + 1));
+    if (pool.fail) return 0;
     for (bi = 0; bi < nblocks; bi++) {
         if (!ok[bi] || face0[bi] == face0[bi + 1]) continue;
         zero(w, sizeof(*w)); w->dry = 1; emit_block(m, &blocks[bi], bi, face0[bi], w, fo);
-        u32 ndl = w->ndl, nv = w->nv;
+        u32 ndl = w->ndl, nv = w->nv, nwave = w->nwave;
         u32 *dl = alloc_lo(&pool, ndl * 8); SmVtx *vt = alloc_lo(&pool, nv * sizeof(SmVtx) + 8); SmSrc *sr = alloc_lo(&pool, nv * sizeof(SmSrc) + 8);
+        SmWave *wv = nwave ? alloc_lo(&pool, nwave * sizeof(SmWave) + 8) : 0;
         if (pool.fail) break;
-        zero(w, sizeof(*w)); w->dl = dl; w->vtx = vt; w->src = sr; w->bvh = bvhp; emit_block(m, &blocks[bi], bi, face0[bi], w, fo);
-        blocks[bi].new_dl = dl; blocks[bi].new_vtx = vt; blocks[bi].src = sr; blocks[bi].new_count = nv;
+        zero(w, sizeof(*w)); w->dl = dl; w->vtx = vt; w->src = sr; w->bvh = bvhp; w->wave = wv; emit_block(m, &blocks[bi], bi, face0[bi], w, fo);
+        blocks[bi].new_dl = dl; blocks[bi].new_vtx = vt; blocks[bi].src = sr; blocks[bi].new_count = nv; blocks[bi].wave = wv; blocks[bi].wave_count = nwave;
         sm_update_colors(&blocks[bi], blocks[bi].vtx);
     }
     if (pool.fail) {
-        for (bi = 0; bi < nblocks; bi++) { blocks[bi].new_dl = 0; blocks[bi].new_vtx = 0; blocks[bi].src = 0; blocks[bi].new_count = 0; }
+        for (bi = 0; bi < nblocks; bi++) { blocks[bi].new_dl = 0; blocks[bi].new_vtx = 0; blocks[bi].src = 0; blocks[bi].new_count = 0; blocks[bi].wave = 0; blocks[bi].wave_count = 0; }
         return 0;
     }
     return (u32)(pool.lo - (u8 *)pool_mem);
@@ -578,5 +649,27 @@ void sm_update_colors(const SmBlock *b, const SmVtx *lit) {
             for (k = 0; k < 4; k++) v->cn[k] = (u8)((ca[k] * wa + cb[k] * s->wb + cc[k] * s->wc + 127) / 255);
         }
         if (s->shade != 255) for (k = 0; k < 3; k++) v->cn[k] = (u8)((v->cn[k] * (u32)s->shade + 127) / 255);
+    }
+}
+
+// Water: two crossing swells (long, slow; and shorter, quicker), with the crests a little brighter.
+static f32 sm_sin(f32 x) {
+    x = x * 0.15915494f; x -= (f32)(int)(x + (x < 0 ? -0.5f : 0.5f)); // -0.5..0.5 turns
+    x *= 6.2831853f;
+    f32 x2 = x * x;
+    return x * (1.0f - x2 * (0.16666667f - x2 * (0.0083333f - x2 * 0.000198f)));
+}
+
+void sm_animate_water(const SmBlock *b, f32 t) {
+    u32 i; int k;
+    if (!b->wave || !b->new_vtx) return;
+    for (i = 0; i < b->wave_count; i++) {
+        const SmWave *wv = &b->wave[i]; SmVtx *v = &b->new_vtx[wv->idx];
+        f32 x = v->ob[0], z = v->ob[2];
+        f32 h = 0.62f * sm_sin(x * 0.0061f + z * 0.0037f + t * 1.05f) + 0.38f * sm_sin(x * -0.0043f + z * 0.0079f + t * 1.63f);
+        f32 amt = wv->amount * (1.0f / 255.0f);
+        v->ob[1] = (s16)(wv->y + (int)(h * 9.0f * amt + (h > 0 ? 0.5f : -0.5f)));
+        f32 lift = 1.0f + 0.28f * h * amt;
+        for (k = 0; k < 3; k++) { f32 c = v->cn[k] * lift; v->cn[k] = (u8)(c > 255 ? 255 : (c < 0 ? 0 : c)); }
     }
 }

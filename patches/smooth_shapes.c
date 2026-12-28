@@ -45,9 +45,9 @@ static int sm_built_opts;     // the settings the current display lists were mad
 static int sm_target = -1, sm_wait;
 
 static void sm_rebuild(int opts) {
-    int level = opts & 0xF, shadows = (opts >> 4) & 1, c, t, e, n, bi;
+    int level = opts & 0xF, shadows = (opts >> 4) & 1, water = (opts >> 6) & 1, c, t, e, n, bi;
     sm_nblocks = 0; sm_geometry = 0; sm_built_opts = opts;
-    if (level <= 0 && !shadows) return;
+    if (level <= 0 && !shadows && !water) return;
     n = D_global_asm_807F6C28;
     if (n <= 0 || n > SM_MAXCHUNKS || chunk_array_pointer == 0) return;
     for (c = 0; c < n; c++) {
@@ -71,14 +71,17 @@ static void sm_rebuild(int opts) {
     p.floor_lo = 0.75f; p.floor_hi = 0.92f;        // flat floors stay as they are (you walk on them)
     p.strength = level > 0 ? 1.0f : 0.0f;          // Soft Shadows alone: shapes unchanged
     p.ao_strength = shadows ? 0.75f : 0.0f; p.ao_radius = 450.0f; p.ao_rays = 10;
+    p.water = water; p.water_spacing = 150.0f; p.water_budget = 6000;
     u32 used = sm_build(sm_blocks, sm_nblocks, &p, sm_pool, SM_POOL_SIZE);
     if (used == 0 && level >= 2) { p.segments = 3; used = sm_build(sm_blocks, sm_nblocks, &p, sm_pool, SM_POOL_SIZE); }
     if (used == 0) { recomp_printf("Smooth Shapes: not enough memory for this area, left as it was\n"); sm_nblocks = 0; return; }
     {
         u32 nv = 0; int nb = 0;
         for (bi = 0; bi < sm_nblocks; bi++) if (sm_blocks[bi].new_dl) { nv += sm_blocks[bi].new_count; nb++; }
-        recomp_printf("Smooth Shapes: shapes %d, shadows %d: %d of %d display lists rebuilt, %d vertices, %d KB\n",
-            level, shadows, nb, sm_nblocks, (int)nv, (int)(used / 1024));
+        u32 nw = 0;
+        for (bi = 0; bi < sm_nblocks; bi++) nw += sm_blocks[bi].wave_count;
+        recomp_printf("Smooth Shapes: shapes %d, shadows %d, water %d: %d of %d display lists rebuilt, %d vertices (%d water), %d KB\n",
+            level, shadows, water, nb, sm_nblocks, (int)nv, (int)nw, (int)(used / 1024));
     }
     // Point the game at the new display lists.
     for (bi = 0; bi < sm_nblocks; bi++) if (sm_blocks[bi].new_dl) *sm_dl_slot[bi] = sm_blocks[bi].new_dl;
@@ -92,13 +95,42 @@ static void sm_restore(void) {
     sm_nblocks = 0; sm_geometry = 0; sm_built_opts = 0;
 }
 
+// Remaster Look, sky part: DK64's skies are four colour bands (top, just above the horizon, just
+// below it, bottom; D_global_asm_80754EF8[sky][band]). Deeper colour overhead and a brighter haze
+// at the horizon give them depth. The table is put back when the setting is off.
+extern u8 D_global_asm_80754EF8[8 * 4 * 3];
+static u8 sky_original[8 * 4 * 3];
+static int sky_state;   // 0 original, 1 remastered
+
+static void sky_update(int on) {
+    int i, k;
+    if (on == sky_state) return;
+    if (on) {
+        for (i = 0; i < 96; i++) sky_original[i] = D_global_asm_80754EF8[i];
+        for (i = 0; i < 8; i++) {
+            u8 *top = &D_global_asm_80754EF8[i * 12], *hz = &D_global_asm_80754EF8[i * 12 + 3];
+            // overhead: deeper, keeping the hue (blue kept more than red and green)
+            top[0] = (u8)(top[0] * 6 / 10); top[1] = (u8)(top[1] * 7 / 10); top[2] = (u8)(top[2] * 88 / 100);
+            // horizon: a third of the way to white
+            for (k = 0; k < 3; k++) hz[k] = (u8)(hz[k] + (255 - hz[k]) * 3 / 10);
+        }
+    } else {
+        for (i = 0; i < 96; i++) D_global_asm_80754EF8[i] = sky_original[i];
+    }
+    sky_state = on;
+}
+
 // Called once per drawn frame (patches_main.c): a change to the settings applies straight away.
 // Going back to the original lists is immediate; building new ones waits a few frames so the
 // renderer has finished with the old ones before their memory is reused.
+static u32 sm_frames;
+
 void smooth_shapes_frame(void) {
-    int opts;
+    int opts = recomp_get_smooth_shapes();
+    sm_frames++;
+    sky_update((opts >> 5) & 1);
+    opts &= 0x5F;   // the parts that need the level rebuilt (not the sky)
     if (sm_map == 0 || sm_map != D_global_asm_807F5DE0) return;
-    opts = recomp_get_smooth_shapes();
     if (sm_target < 0) {
         if (opts == sm_built_opts) return;
         sm_restore(); sm_target = opts; sm_wait = 4;
@@ -118,6 +150,7 @@ void smooth_shapes_before_draw(s32 chunk, s32 type) {
         if (sm_block_type[i] != type || sm_blocks[i].new_dl == 0) continue;
         const SmVtx *lit = (const SmVtx *)*sm_lit_slot[i];
         if (lit) sm_update_colors(&sm_blocks[i], lit);
+        if (sm_blocks[i].wave_count) sm_animate_water(&sm_blocks[i], (f32)sm_frames * (1.0f / 60.0f));
     }
 }
 
@@ -125,5 +158,5 @@ void smooth_shapes_before_draw(s32 chunk, s32 type) {
 RECOMP_PATCH void func_global_asm_8062F318(void) {
     D_global_asm_807F5FED = 1;
     sm_map = D_global_asm_807F5DE0; sm_target = -1;
-    sm_rebuild(recomp_get_smooth_shapes());
+    sm_rebuild(recomp_get_smooth_shapes() & 0x5F);
 }

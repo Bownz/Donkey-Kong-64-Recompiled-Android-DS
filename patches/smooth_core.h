@@ -16,7 +16,10 @@ typedef struct { s16 ob[3]; u16 flag; s16 tc[2]; u8 cn[4]; } SmVtx;
 
 // Where a generated vertex takes its colour from, each frame: a blend of up to three of
 // the original block's (lit) vertices. Weights are out of 255 (wa = 255 - wb - wc).
-typedef struct { u16 a, b, c; u8 wb, wc, shade; } SmSrc;  // shade: soft-shadow multiplier (255 = none)
+typedef struct { u16 a, b, c; u8 wb, wc, shade; } SmSrc;
+
+// A water vertex: its index in new_vtx, resting height, and how much it moves (0 at the edges).
+typedef struct SmWave { u32 idx; s16 y; u8 amount; u8 pad; } SmWave;  // shade: soft-shadow multiplier (255 = none)
 
 // One original display list ("block") the game draws with segment 6 = its vertex base.
 typedef struct {
@@ -26,6 +29,7 @@ typedef struct {
     // Results:
     u32 *new_dl;          // replacement DL (0 if left as it was)
     SmVtx *new_vtx; SmSrc *src; u32 new_count;   // generated vertices and their colour sources
+    struct SmWave *wave; u32 wave_count;          // water vertices that move with the waves
 } SmBlock;
 
 typedef struct {
@@ -36,6 +40,9 @@ typedef struct {
     f32 ao_strength;      // soft shadows in corners: 0 off .. 1 full
     f32 ao_radius;        // how far (map units) a corner's walls count
     int ao_rays;          // rays per vertex (<= 32)
+    int water;            // moving water: flat surfaces of see-through passes get a grid of waves
+    f32 water_spacing;    // target grid spacing (map units)
+    int water_budget;     // most triangles for one body of water
 } SmParams;
 
 // Physical address of pool memory, for G_VTX/G_DL commands (supplied by the caller).
@@ -47,5 +54,8 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool, u32 po
 
 // Copies colours for one block from its current lit vertex buffer (segment 6 this frame).
 void sm_update_colors(const SmBlock *b, const SmVtx *lit);
+
+// Moves a block's water vertices for time t (seconds) and brightens the crests. After sm_update_colors.
+void sm_animate_water(const SmBlock *b, f32 t);
 
 #endif

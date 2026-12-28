@@ -1016,7 +1016,7 @@ static void add_graphics_options(recomp::config::Config &config) {
     config.add_enum_option(
         color_grade_option,
         "Remaster Look",
-        "A modern finish on the whole picture: a soft glow around bright areas, richer contrast and colour, and a gentle vignette.",
+        "A modern finish on the whole picture: a soft glow around bright areas, richer contrast and colour, a gentle vignette, and deeper skies with a hazy horizon.",
         EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
         0u
     );
@@ -1045,6 +1045,17 @@ static void add_graphics_options(recomp::config::Config &config) {
                 rt64_set_auto_hd((int)std::get<uint32_t>(cur), dir.c_str());
             }
         });
+
+    // Android: Moving Water: level water surfaces get a fine grid that rolls with gentle waves,
+    // with brighter crests (patches/smooth_core.c, the same level rebuild as Smooth Shapes).
+    static const std::string moving_water_option = "android_moving_water";
+    config.add_enum_option(
+        moving_water_option,
+        "Moving Water",
+        "Gentle rolling waves on water that's part of the scenery (like the sea around DK Isles), with light catching the crests.",
+        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
+        0u
+    );
 
     // Android: Soft Shadows (experimental): ambient occlusion worked out for the level geometry
     // when an area loads (same rebuild as Smooth Shapes, which it can be used with or without).
@@ -1090,7 +1101,9 @@ dk64::CutsceneBordersMode dk64::get_cutscene_borders() {
 extern "C" int dk64_get_smooth_shapes() {
 #if defined(__ANDROID__)
     return (int)get_graphics_config_enum_value<uint32_t>("android_smooth_shapes") |
-        ((int)get_graphics_config_enum_value<uint32_t>("android_soft_shadows") << 4);
+        ((int)get_graphics_config_enum_value<uint32_t>("android_soft_shadows") << 4) |
+        ((int)get_graphics_config_enum_value<uint32_t>("android_color_grade") << 5) |
+        ((int)get_graphics_config_enum_value<uint32_t>("android_moving_water") << 6);
 #else
     return 0;
 #endif
