@@ -2671,10 +2671,10 @@ index 973ee67..51aea3b 100644
  
  // This endian swapping function generates a DXC-LLVM code generation bug when optimizations are enabled. All files that include this 
 diff --git a/src/shaders/VideoInterfacePS.hlsl b/src/shaders/VideoInterfacePS.hlsl
-index 3f33475..6a2d9dd 100644
+index 3f33475..081801e 100644
 --- a/src/shaders/VideoInterfacePS.hlsl
 +++ b/src/shaders/VideoInterfacePS.hlsl
-@@ -32,10 +32,86 @@ float4 PixelAntialiasing(float2 uv) {
+@@ -32,10 +32,98 @@ float4 PixelAntialiasing(float2 uv) {
      return SampleInput(uvTexspace / gConstants.textureResolution);
  }
  
@@ -2715,34 +2715,46 @@ index 3f33475..6a2d9dd 100644
 +// soft-edged bands, bold colour and a glow. Works on the finished picture, so on everything.
 +float Luma(float3 c) { return dot(c, float3(0.299f, 0.587f, 0.114f)); }
 +
++float3 PaintPass(float2 texUV, float3 c, float2 step) {
++    // 3x3 edge-keeping average: flattens texture detail into areas of colour, keeps shapes
++    float3 acc = float3(0, 0, 0); float ws = 0;
++    [unroll] for (int dy = -1; dy <= 1; dy++) {
++        [unroll] for (int dx = -1; dx <= 1; dx++) {
++            float3 q = SampleInput(texUV + float2(dx, dy) * step).rgb;
++            float3 d = q - c;
++            float w = exp(-dot(d, d) * 50.0f);
++            acc += q * w; ws += w;
++        }
++    }
++    return acc / ws;
++}
++
 +float3 Toon(float2 texUV, float3 color) {
-+    const float2 lowerRight = gConstants.videoResolution / gConstants.textureResolution;
 +    const float2 texel = 1.0f / gConstants.textureResolution;
-+    // Edges from a slightly widened Sobel (1.5 texels), so fine texture noise doesn't outline.
-+    const float2 o = texel * max(1.5f, gConstants.textureResolution.y / 720.0f * 1.5f);
-+    float l00 = Luma(SampleInput(texUV + float2(-o.x, -o.y)).rgb), l10 = Luma(SampleInput(texUV + float2(0, -o.y)).rgb), l20 = Luma(SampleInput(texUV + float2(o.x, -o.y)).rgb);
-+    float l01 = Luma(SampleInput(texUV + float2(-o.x, 0)).rgb), l21 = Luma(SampleInput(texUV + float2(o.x, 0)).rgb);
-+    float l02 = Luma(SampleInput(texUV + float2(-o.x, o.y)).rgb), l12 = Luma(SampleInput(texUV + float2(0, o.y)).rgb), l22 = Luma(SampleInput(texUV + float2(o.x, o.y)).rgb);
++    const float2 o = texel * max(1.0f, gConstants.textureResolution.y / 540.0f);
++    // Painted colour (two widths).
++    float3 c = PaintPass(texUV, color, o);
++    c = lerp(c, PaintPass(texUV, c, o * 2.0f), 0.6f);
++    // Ink: edges of shapes (a wide Sobel with a high threshold skips texture detail).
++    const float2 e = o * 1.5f;
++    float l00 = Luma(SampleInput(texUV + float2(-e.x, -e.y)).rgb), l10 = Luma(SampleInput(texUV + float2(0, -e.y)).rgb), l20 = Luma(SampleInput(texUV + float2(e.x, -e.y)).rgb);
++    float l01 = Luma(SampleInput(texUV + float2(-e.x, 0)).rgb), l21 = Luma(SampleInput(texUV + float2(e.x, 0)).rgb);
++    float l02 = Luma(SampleInput(texUV + float2(-e.x, e.y)).rgb), l12 = Luma(SampleInput(texUV + float2(0, e.y)).rgb), l22 = Luma(SampleInput(texUV + float2(e.x, e.y)).rgb);
 +    float gx = (l20 + 2.0f * l21 + l22) - (l00 + 2.0f * l01 + l02);
 +    float gy = (l02 + 2.0f * l12 + l22) - (l00 + 2.0f * l10 + l20);
 +    float edge = sqrt(gx * gx + gy * gy);
-+    // Smooth the colour a little (flat, painted look), then band the brightness.
-+    float3 avg = (SampleInput(texUV + float2(-o.x, 0)).rgb + SampleInput(texUV + float2(o.x, 0)).rgb + SampleInput(texUV + float2(0, -o.y)).rgb + SampleInput(texUV + float2(0, o.y)).rgb) * 0.25f;
-+    color = lerp(color, avg, 0.35f);
-+    float l = max(Luma(color), 1e-4f);
-+    const float bands = 4.0f;
-+    float f = l * bands;
-+    float lq = (floor(f) + smoothstep(0.38f, 0.62f, frac(f))) / bands;
-+    lq = lerp(l, max(lq, 0.06f), 0.75f);
-+    color *= lq / l;
-+    // Bold colour, gentle contrast.
-+    float lum = Luma(color);
-+    color = saturate(lum + (color - lum) * 1.38f);
-+    color = lerp(color, color * color * (3.0f - 2.0f * color), 0.15f);
++    // Lighting in three soft-edged bands, a little brighter overall.
++    float l = max(Luma(c), 1e-4f);
++    float f = l * 3.0f + 0.5f;
++    float lq = clamp((floor(f) - 0.5f + smoothstep(0.4f, 0.6f, frac(f))) / 3.0f, 0.08f, 1.0f);
++    lq = pow(lerp(l, lq, 0.55f), 0.85f);
++    c *= lq / l;
++    // Bold colour (less in the shadows, so they don't go muddy).
++    float lum = Luma(c);
++    c = saturate(lum + (c - lum) * (1.0f + 0.45f * smoothstep(0.1f, 0.5f, lum)));
 +    // Ink outlines.
-+    float ink = smoothstep(0.22f, 0.5f, edge);
-+    color *= 1.0f - 0.78f * ink;
-+    return color;
++    c *= 1.0f - 0.8f * smoothstep(0.45f, 0.8f, edge);
++    return c;
 +}
 +
  float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
