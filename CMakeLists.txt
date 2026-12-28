@@ -123,7 +123,7 @@ if (ANDROID AND DEFINED DK64_ANDROID_NCNN_DIR AND DEFINED DK64_ANDROID_ESRGAN_DI
     file(WRITE "${_dk64_models}" "${_dk64_models_text}")
     target_sources(rt64 PRIVATE "${_dk64_models}")
     target_compile_definitions(rt64 PRIVATE RT64_AUTO_HD_NCNN=1)
-    target_link_libraries(rt64 PRIVATE ncnn)
+    target_link_libraries(rt64 ncnn)
 endif()
 
 # RecompiledFuncs - Library containing the primary recompiler output

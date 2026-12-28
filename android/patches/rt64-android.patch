@@ -2586,6 +2586,37 @@ index 0000000..0dd800a
 +    }
 +    RT64::TextureDump::enabled().store(!s.dir.empty(), std::memory_order_relaxed);
 +}
+diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
+index b4ff4e9..064f7f7 100644
+--- a/src/render/rt64_vi_renderer.cpp
++++ b/src/render/rt64_vi_renderer.cpp
+@@ -7,6 +7,18 @@
+ #include "shared/rt64_hlsl.h"
+ #include "shared/rt64_video_interface.h"
+ 
++#include <atomic>
++
++// Android: Colour Grade setting (Settings > Video), read every frame.
++static std::atomic<int> &colorGradeLevel() {
++    static std::atomic<int> level{ 0 };
++    return level;
++}
++
++extern "C" void rt64_set_color_grade(int level) {
++    colorGradeLevel().store(level, std::memory_order_relaxed);
++}
++
+ namespace RT64 {
+     // VIRenderer
+ 
+@@ -77,6 +89,7 @@ namespace RT64 {
+         pushConstants.videoResolution = computeHDSize(hlslpp::float2(p.vi->fbSize()), p.resolutionScale, p.downsamplingScale);
+         pushConstants.textureResolution = { float(p.textureWidth), float(p.textureHeight) };
+         pushConstants.gamma = p.vi->gamma();
++        pushConstants.grade = colorGradeLevel().load(std::memory_order_relaxed) > 0 ? 1.0f : 0.0f;
+ 
+         p.commandList->setPipeline(shader->pipeline.get());
+         p.commandList->setGraphicsPipelineLayout(shader->pipelineLayout.get());
 diff --git a/src/shaders/FbCommon.hlsli b/src/shaders/FbCommon.hlsli
 index 973ee67..51aea3b 100644
 --- a/src/shaders/FbCommon.hlsli
@@ -2604,3 +2635,70 @@ index 973ee67..51aea3b 100644
  }
  
  // This endian swapping function generates a DXC-LLVM code generation bug when optimizations are enabled. All files that include this 
+diff --git a/src/shaders/VideoInterfacePS.hlsl b/src/shaders/VideoInterfacePS.hlsl
+index 3f33475..426c952 100644
+--- a/src/shaders/VideoInterfacePS.hlsl
++++ b/src/shaders/VideoInterfacePS.hlsl
+@@ -32,10 +32,47 @@ float4 PixelAntialiasing(float2 uv) {
+     return SampleInput(uvTexspace / gConstants.textureResolution);
+ }
+ 
++// Android: a "remastered" grade on the final picture: a soft glow around bright areas, a gentle
++// S-curve and a little more colour, and a light vignette. Off when grade is 0.
++float3 Grade(float2 texUV, float3 color) {
++    const float g = gConstants.grade;
++    const float2 lowerRight = gConstants.videoResolution / gConstants.textureResolution;
++    const float2 screenUV = texUV / lowerRight;
++    const float2 texel = 1.0f / gConstants.textureResolution;
++    const float radius = gConstants.videoResolution.y * 0.0075f;
++
++    // Glow: bright parts of the picture around this pixel, on two rings.
++    float3 glow = float3(0.0f, 0.0f, 0.0f);
++    [unroll]
++    for (int i = 0; i < 12; i++) {
++        const float a = (float(i) + ((i & 1) ? 0.5f : 0.0f)) * (6.2831853f / 12.0f);
++        const float r = (i & 1) ? (radius * 2.2f) : radius;
++        const float3 s = SampleInput(texUV + float2(cos(a), sin(a)) * r * texel).rgb;
++        const float l = dot(s, float3(0.299f, 0.587f, 0.114f));
++        glow += s * saturate((l - 0.62f) / 0.38f);
++    }
++    color += glow * (0.30f / 12.0f) * g * 2.0f;
++
++    // Contrast (smooth S-curve) and colour.
++    color = saturate(color);
++    color = lerp(color, color * color * (3.0f - 2.0f * color), 0.28f * g);
++    const float luma = dot(color, float3(0.299f, 0.587f, 0.114f));
++    color = saturate(luma + (color - luma) * (1.0f + 0.16f * g));
++
++    // Vignette.
++    const float d = length((screenUV - 0.5f) * float2(1.0f, 0.85f));
++    color *= 1.0f - 0.16f * g * smoothstep(0.38f, 0.78f, d);
++    return color;
++}
++
+ float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
+ #ifdef PIXEL_ANTIALIASING
+-    return PixelAntialiasing(uv);
++    float4 result = PixelAntialiasing(uv);
+ #else
+-    return SampleInput((uv / gConstants.textureResolution) * gConstants.videoResolution);
++    float4 result = SampleInput((uv / gConstants.textureResolution) * gConstants.videoResolution);
+ #endif
++    if (gConstants.grade > 0.0f) {
++        result.rgb = Grade((uv / gConstants.textureResolution) * gConstants.videoResolution, result.rgb);
++    }
++    return result;
+ }
+\ No newline at end of file
+diff --git a/src/shared/rt64_video_interface.h b/src/shared/rt64_video_interface.h
+index b51cf09..cbf9ec6 100644
+--- a/src/shared/rt64_video_interface.h
++++ b/src/shared/rt64_video_interface.h
+@@ -13,6 +13,7 @@ namespace interop {
+         float2 videoResolution;
+         float2 textureResolution;
+         float gamma;
++        float grade;   // Android: colour and lighting grade strength (0 = original picture)
+     };
+ #ifdef HLSL_CPU
+ };

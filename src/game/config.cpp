@@ -371,7 +371,8 @@ extern "C" void dk64_android_share_log();
 extern "C" void dk64_android_set_landscape_lock(int locked);
 extern "C" void dk64_android_set_update_check(int on);
 extern "C" void rt64_set_texture_dump_dir(const char *dir);
-extern "C" void rt64_set_auto_hd(int level, const char *cacheDir);   // lib/rt64 (rt64_auto_hd.h)
+extern "C" void rt64_set_auto_hd(int level, const char *cacheDir);
+extern "C" void rt64_set_color_grade(int level);   // lib/rt64 (rt64_vi_renderer.cpp)   // lib/rt64 (rt64_auto_hd.h)
 extern "C" int dk64_android_control_preset();
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
@@ -1008,6 +1009,21 @@ static void add_graphics_options(recomp::config::Config &config) {
         smooth_shapes_options,
         0u
     );
+
+    // Android: Remaster Look: a grade on the final picture (glow, contrast, colour, vignette) in
+    // RT64's video interface shader (VideoInterfacePS.hlsl, from rt64-android.patch).
+    static const std::string color_grade_option = "android_color_grade";
+    config.add_enum_option(
+        color_grade_option,
+        "Remaster Look",
+        "A modern finish on the whole picture: a soft glow around bright areas, richer contrast and colour, and a gentle vignette.",
+        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
+        0u
+    );
+    config.add_option_change_callback(color_grade_option,
+        [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
+            rt64_set_color_grade((int)std::get<uint32_t>(cur));
+        });
 
     // Android: HD Textures (experimental). Every texture is upscaled 4x on the phone by an AI
     // model (Real-ESRGAN via ncnn) as the game loads it, and kept in hd_textures/ so it's only
