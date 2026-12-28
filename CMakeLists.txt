@@ -106,6 +106,26 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime)
 
 target_include_directories(rt64 PRIVATE ${CMAKE_BINARY_DIR}/rt64/src)
 
+# Android: HD Textures. ncnn runs Real-ESRGAN models (embedded below) to upscale textures on the
+# phone (lib/rt64 src/render/rt64_auto_hd.h, from android/patches/rt64-android.patch).
+if (ANDROID AND DEFINED DK64_ANDROID_NCNN_DIR AND DEFINED DK64_ANDROID_ESRGAN_DIR)
+    enable_language(ASM)
+    set(ncnn_DIR "${DK64_ANDROID_NCNN_DIR}/lib/cmake/ncnn")
+    find_package(ncnn REQUIRED)
+    set(_dk64_models "${CMAKE_BINARY_DIR}/auto_hd_models.S")
+    set(_dk64_models_text "    .section .rodata\n")
+    foreach(_pair "fast_param:realesr-animevideov3-x4.param" "fast_bin:realesr-animevideov3-x4.bin" "best_param:realesrgan-x4plus-anime.param" "best_bin:realesrgan-x4plus-anime.bin")
+        string(REPLACE ":" ";" _parts "${_pair}")
+        list(GET _parts 0 _sym)
+        list(GET _parts 1 _file)
+        string(APPEND _dk64_models_text "    .balign 16\n    .global dk64_esr_${_sym}\n    .hidden dk64_esr_${_sym}\ndk64_esr_${_sym}:\n    .incbin \"${DK64_ANDROID_ESRGAN_DIR}/${_file}\"\n    .byte 0\n")
+    endforeach()
+    file(WRITE "${_dk64_models}" "${_dk64_models_text}")
+    target_sources(rt64 PRIVATE "${_dk64_models}")
+    target_compile_definitions(rt64 PRIVATE RT64_AUTO_HD_NCNN=1)
+    target_link_libraries(rt64 PRIVATE ncnn)
+endif()
+
 # RecompiledFuncs - Library containing the primary recompiler output
 add_library(RecompiledFuncs STATIC)
 

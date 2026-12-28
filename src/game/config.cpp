@@ -370,7 +370,8 @@ extern "C" void dk64_android_edit_touch_layout();
 extern "C" void dk64_android_share_log();
 extern "C" void dk64_android_set_landscape_lock(int locked);
 extern "C" void dk64_android_set_update_check(int on);
-extern "C" void rt64_set_texture_dump_dir(const char *dir);   // lib/rt64 (rt64_texture_dump.h)
+extern "C" void rt64_set_texture_dump_dir(const char *dir);
+extern "C" void rt64_set_auto_hd(int level, const char *cacheDir);   // lib/rt64 (rt64_auto_hd.h)
 extern "C" int dk64_android_control_preset();
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
@@ -1007,6 +1008,27 @@ static void add_graphics_options(recomp::config::Config &config) {
         smooth_shapes_options,
         0u
     );
+
+    // Android: HD Textures (experimental). Every texture is upscaled 4x on the phone by an AI
+    // model (Real-ESRGAN via ncnn) as the game loads it, and kept in hd_textures/ so it's only
+    // made once (lib/rt64 src/render/rt64_auto_hd.h). A texture pack takes priority over it.
+    static const std::string hd_textures_option = "android_hd_textures";
+    config.add_enum_option(
+        hd_textures_option,
+        "HD Textures (Experimental)",
+        "Upscales every texture 4x with an AI model on your phone, for sharp, clean, high-resolution surfaces. "
+        "Textures sharpen a moment after they first appear, then are saved so they're instant next time. "
+        "<recomp-color primary>Best</recomp-color> looks better but takes longer the first time. Uses more memory and storage.",
+        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "Fast", "Fast"}, {2u, "Best", "Best"} },
+        0u
+    );
+    config.add_option_change_callback(hd_textures_option,
+        [](recomp::config::ConfigValueVariant cur, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext context) {
+            if (context != recomp::config::OptionChangeContext::Temporary) {
+                const std::string dir = (recomp::get_config_path() / "hd_textures").string();
+                rt64_set_auto_hd((int)std::get<uint32_t>(cur), dir.c_str());
+            }
+        });
 
     // Android: Soft Shadows (experimental): ambient occlusion worked out for the level geometry
     // when an area loads (same rebuild as Smooth Shapes, which it can be used with or without).

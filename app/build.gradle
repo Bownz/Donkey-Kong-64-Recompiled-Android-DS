@@ -110,6 +110,59 @@ def ensureTagAnywhere = {
     }
 }
 
+// HD Textures: ncnn (Tencent, BSD-3-Clause) runs Real-ESRGAN models (xinntao, BSD-3-Clause) on
+// the phone to upscale the game's textures. Both are downloaded at build time and checked.
+def ncnnVersion = '20240820'
+def ncnnSha256 = 'c1a3d9128139237ae1a7d3019a10e8eba5af8fda514b69544f85102244d90613'
+def ncnnDir = new File(repoRoot, "build/android-downloads/ncnn-${ncnnVersion}-android-vulkan/arm64-v8a")
+def esrganZipSha256 = 'e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96'
+def esrganDir = new File(repoRoot, "build/android-downloads/realesrgan-models")
+def fetchChecked = { String url, File archive, String sha256 ->
+    archive.parentFile.mkdirs()
+    if (!archive.isFile()) {
+        logger.lifecycle("Downloading ${url}")
+        URI.create(url).toURL().withInputStream { input -> archive.withOutputStream { it << input } }
+    }
+    def digest = java.security.MessageDigest.getInstance('SHA-256').digest(archive.bytes).encodeHex().toString()
+    if (digest != sha256) {
+        archive.delete()
+        throw new GradleException("${archive.name} has the wrong checksum (${digest})")
+    }
+}
+def ensureNcnn = {
+    if (new File(ncnnDir, 'lib/cmake/ncnn/ncnnConfig.cmake').isFile()) {
+        return
+    }
+    def archive = new File(repoRoot, "build/android-downloads/ncnn-${ncnnVersion}-android-vulkan.zip")
+    fetchChecked("https://github.com/Tencent/ncnn/releases/download/${ncnnVersion}/ncnn-${ncnnVersion}-android-vulkan.zip", archive, ncnnSha256)
+    copy {
+        from zipTree(archive)
+        include "ncnn-${ncnnVersion}-android-vulkan/arm64-v8a/**"
+        into new File(repoRoot, 'build/android-downloads')
+    }
+    if (!new File(ncnnDir, 'lib/cmake/ncnn/ncnnConfig.cmake').isFile()) {
+        throw new GradleException("ncnn did not unpack to ${ncnnDir}")
+    }
+}
+def ensureEsrgan = {
+    def wanted = ['realesr-animevideov3-x4.param', 'realesr-animevideov3-x4.bin', 'realesrgan-x4plus-anime.param', 'realesrgan-x4plus-anime.bin']
+    if (wanted.every { new File(esrganDir, it).isFile() }) {
+        return
+    }
+    def archive = new File(repoRoot, 'build/android-downloads/realesrgan-ncnn-vulkan-20220424-ubuntu.zip')
+    fetchChecked('https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip', archive, esrganZipSha256)
+    copy {
+        from zipTree(archive)
+        include wanted.collect { "**/models/${it}" }
+        eachFile { it.path = it.name }
+        includeEmptyDirs = false
+        into esrganDir
+    }
+    if (!wanted.every { new File(esrganDir, it).isFile() }) {
+        throw new GradleException("The Real-ESRGAN release is missing its models")
+    }
+}
+
 // Patches for git submodules (RT64, its plume renderer, RecompFrontend). Applied once; re-running is a no-op.
 // --ignore-whitespace tolerates CRLF checkouts (Git for Windows' default).
 def ensurePatches = {
@@ -177,6 +230,8 @@ ensureSdlPatch()
 ensurePatches()
 ensureAdrenotools()
 ensureTagAnywhere()
+ensureNcnn()
+ensureEsrgan()
 
 def signingValue = { String name -> System.getenv(name) ?: findProperty(name) }
 def releaseKeystore = signingValue('DK64_KEYSTORE_FILE')
@@ -223,7 +278,9 @@ android {
                 arguments(*ccacheArgs,
                     '-DANDROID_STL=c++_shared',
                     "-DDK64_ANDROID_SDL2_DIR=${sdlDir.absolutePath.replace('\\', '/')}",
-                    "-DDK64_ANDROID_ADRENOTOOLS_DIR=${adrenotoolsDir.absolutePath.replace('\\', '/')}"
+                    "-DDK64_ANDROID_ADRENOTOOLS_DIR=${adrenotoolsDir.absolutePath.replace('\\', '/')}",
+                    "-DDK64_ANDROID_NCNN_DIR=${ncnnDir.absolutePath.replace('\\', '/')}",
+                    "-DDK64_ANDROID_ESRGAN_DIR=${esrganDir.absolutePath.replace('\\', '/')}"
                 )
             }
         }
