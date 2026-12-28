@@ -1702,7 +1702,7 @@ index 9131697..d215c02 100644
          TextureCache(RenderWorker *directWorker, RenderWorker *copyWorker, uint32_t threadCount, const ShaderLibrary *shaderLibrary);
 diff --git a/src/render/rt64_texture_dump.h b/src/render/rt64_texture_dump.h
 new file mode 100644
-index 0000000..a8ee3c1
+index 0000000..0dd800a
 --- /dev/null
 +++ b/src/render/rt64_texture_dump.h
 @@ -0,0 +1,295 @@
@@ -1737,7 +1737,7 @@ index 0000000..a8ee3c1
 +#include "xxHash/xxh3.h"
 +#include "shared/rt64_f3d_defines.h"
 +#include "common/rt64_load_types.h"
-+#include "common/rt64_replacement_database.h"
++// rt64_replacement_database.h has no include guard; rt64_texture_cache.h includes it first.
 +#include "common/rt64_tmem_hasher.h"
 +
 +namespace RT64 {
