@@ -1,5 +1,6 @@
-// Smooth Shapes (Settings > Video): when an area loads, its level geometry is rounded off and
-// re-tessellated (smooth_core.c), and the game is pointed at the new display lists. The
+// Smooth Shapes and Soft Shadows (Settings > Video): when an area loads, its level geometry is
+// rounded off and re-tessellated, and/or darkened in corners and crevices (ambient occlusion,
+// smooth_core.c), and the game is pointed at the new display lists. The
 // game lights map vertices every frame into its own buffers, so the new vertices take their
 // colours from those buffers just before each chunk is drawn. Off: nothing here runs.
 #include "patches.h"
@@ -40,10 +41,9 @@ static void sm_add(void **dl_slot, void **lit_slot, u8 type) {
 }
 
 static void smooth_shapes_map_loaded(void) {
-    int level = recomp_get_smooth_shapes(), c, t, e, n, bi;
-    (void)bi;
+    int opts = recomp_get_smooth_shapes(), level = opts & 0xF, shadows = (opts >> 4) & 1, c, t, e, n, bi;
     sm_nblocks = 0; sm_geometry = 0;
-    if (level <= 0) return;
+    if (level <= 0 && !shadows) return;
     n = D_global_asm_807F6C28;
     if (n <= 0 || n > SM_MAXCHUNKS || chunk_array_pointer == 0) return;
     for (c = 0; c < n; c++) {
@@ -65,7 +65,8 @@ static void smooth_shapes_map_loaded(void) {
     p.segments = level >= 2 ? 4 : 3;
     p.crease_cos = level >= 2 ? 0.50f : 0.574f;   // 60 / 55 degrees
     p.floor_lo = 0.75f; p.floor_hi = 0.92f;        // flat floors stay as they are (you walk on them)
-    p.strength = 1.0f;
+    p.strength = level > 0 ? 1.0f : 0.0f;          // Soft Shadows alone: shapes unchanged
+    p.ao_strength = shadows ? 0.6f : 0.0f; p.ao_radius = 450.0f; p.ao_rays = 10;
     u32 used = sm_build(sm_blocks, sm_nblocks, &p, sm_pool, SM_POOL_SIZE);
     if (used == 0 && level >= 2) { p.segments = 3; used = sm_build(sm_blocks, sm_nblocks, &p, sm_pool, SM_POOL_SIZE); }
     if (used == 0) { sm_nblocks = 0; return; }

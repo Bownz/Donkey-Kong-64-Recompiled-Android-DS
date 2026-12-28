@@ -6,7 +6,7 @@
 
 #ifdef SM_HOST
 #include <stdint.h>
-typedef int16_t s16; typedef uint16_t u16; typedef int32_t s32; typedef uint32_t u32; typedef uint8_t u8; typedef float f32;
+typedef int8_t s8; typedef int16_t s16; typedef uint16_t u16; typedef int32_t s32; typedef uint32_t u32; typedef uint8_t u8; typedef float f32;
 #else
 #include "ultra64.h"
 #endif
@@ -16,7 +16,7 @@ typedef struct { s16 ob[3]; u16 flag; s16 tc[2]; u8 cn[4]; } SmVtx;
 
 // Where a generated vertex takes its colour from, each frame: a blend of up to three of
 // the original block's (lit) vertices. Weights are out of 255 (wa = 255 - wb - wc).
-typedef struct { u16 a, b, c; u8 wb, wc; } SmSrc;
+typedef struct { u16 a, b, c; u8 wb, wc, shade; } SmSrc;  // shade: soft-shadow multiplier (255 = none)
 
 // One original display list ("block") the game draws with segment 6 = its vertex base.
 typedef struct {
@@ -32,7 +32,10 @@ typedef struct {
     int segments;         // 2..4 pieces per curved edge
     f32 crease_cos;       // edges sharper than this stay sharp (cos of the crease angle)
     f32 floor_lo, floor_hi; // floors (normal.y above floor_hi on both sides) aren't rounded; full rounding below floor_lo
-    f32 strength;         // 0..1 scale of the bulge
+    f32 strength;         // 0..1 scale of the bulge (0: shapes unchanged)
+    f32 ao_strength;      // soft shadows in corners: 0 off .. 1 full
+    f32 ao_radius;        // how far (map units) a corner's walls count
+    int ao_rays;          // rays per vertex (<= 32)
 } SmParams;
 
 // Physical address of pool memory, for G_VTX/G_DL commands (supplied by the caller).

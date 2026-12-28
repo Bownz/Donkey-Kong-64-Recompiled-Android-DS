@@ -1008,6 +1008,18 @@ static void add_graphics_options(recomp::config::Config &config) {
         0u
     );
 
+    // Android: Soft Shadows (experimental): ambient occlusion worked out for the level geometry
+    // when an area loads (same rebuild as Smooth Shapes, which it can be used with or without).
+    static const std::string soft_shadows_option = "android_soft_shadows";
+    config.add_enum_option(
+        soft_shadows_option,
+        "Soft Shadows (Experimental)",
+        "Darkens corners, crevices and the ground under overhangs, for more depth than the original lighting. "
+        "Worked out when an area loads, so loading takes a moment longer. Takes effect when the next area loads.",
+        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
+        0u
+    );
+
     // Android: RT64's "idle work", a tiny GPU job every millisecond between frames that stops
     // the GPU clocking right down. The performance hints now do that job, so it's off by default
     // (less heat, so less throttling later on); kept as an option to compare.
@@ -1039,7 +1051,8 @@ dk64::CutsceneBordersMode dk64::get_cutscene_borders() {
 
 extern "C" int dk64_get_smooth_shapes() {
 #if defined(__ANDROID__)
-    return (int)get_graphics_config_enum_value<uint32_t>("android_smooth_shapes");
+    return (int)get_graphics_config_enum_value<uint32_t>("android_smooth_shapes") |
+        ((int)get_graphics_config_enum_value<uint32_t>("android_soft_shadows") << 4);
 #else
     return 0;
 #endif

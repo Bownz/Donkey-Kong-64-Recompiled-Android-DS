@@ -113,12 +113,12 @@ static V3 edge_point(const Mesh *m, int ei, int i, int N, int from) {
 static s16 rnd16(f32 x) { if (x > 32767) x = 32767; if (x < -32768) x = -32768; return (s16)(x < 0 ? (int)(x - 0.5f) : (int)(x + 0.5f)); }
 
 // ---- output of one face as generated vertices + triangles (indices into the face's own list) ----
-typedef struct { s16 pos[3]; s16 tc[2]; SmSrc src; } GV;
+typedef struct { s16 pos[3]; s16 tc[2]; SmSrc src; V3 n; } GV;
 #define MAXGV 64
 #define MAXGT 64
 typedef struct { GV v[MAXGV]; int nv; u8 t[MAXGT][3]; int nt; } FaceOut;
 
-static void gv_make(GV *g, const Mesh *m, const SmBlock *b, const Face *f, V3 pos, f32 w0, f32 w1, f32 w2) {
+static void gv_make(GV *g, Mesh *m, const SmBlock *b, const Face *f, V3 pos, f32 w0, f32 w1, f32 w2) {
     const SmVtx *c0 = &b->vtx[f->c[0]], *c1 = &b->vtx[f->c[1]], *c2 = &b->vtx[f->c[2]];
     int k, i1, i2; u16 ids[3]; int ws[3];
     g->pos[0] = rnd16(pos.x); g->pos[1] = rnd16(pos.y); g->pos[2] = rnd16(pos.z);
@@ -130,13 +130,20 @@ static void gv_make(GV *g, const Mesh *m, const SmBlock *b, const Face *f, V3 po
     ws[0] = 255 - i1 - i2; ws[1] = i1; ws[2] = i2;
     for (k = 0; k < 3; k++) { int j; for (j = k + 1; j < 3; j++) if (ws[j] > 0 && (ws[k] == 0 || ids[j] < ids[k])) { u16 ti = ids[k]; int tw = ws[k]; ids[k] = ids[j]; ws[k] = ws[j]; ids[j] = ti; ws[j] = tw; } }
     for (k = 1; k < 3; k++) if (ws[k] == 0) ids[k] = ids[0];
-    g->src.a = ids[0]; g->src.b = ids[1]; g->src.c = ids[2]; g->src.wb = (u8)ws[1]; g->src.wc = (u8)ws[2];
+    g->src.a = ids[0]; g->src.b = ids[1]; g->src.c = ids[2]; g->src.wb = (u8)ws[1]; g->src.wc = (u8)ws[2]; g->src.shade = 255;
+    {   // normal: the corners' smoothed normals blended (just the face's own when it's flat)
+        int fi = (int)(f - m->f);
+        if (f->curved) {
+            V3 n0 = m->fann[uf_find(m->fan, fi * 3)], n1 = m->fann[uf_find(m->fan, fi * 3 + 1)], n2 = m->fann[uf_find(m->fan, fi * 3 + 2)];
+            g->n = vnorm(vadd(vadd(vmul(n0, w0), vmul(n1, w1)), vmul(n2, w2)));
+        } else g->n = m->fn[fi];
+    }
 }
 
 static int fo_add(FaceOut *o, GV *g) { if (o->nv >= MAXGV) return 0; o->v[o->nv] = *g; return o->nv++; }
 static void fo_tri(FaceOut *o, int a, int b, int c) { if (o->nt < MAXGT) { o->t[o->nt][0] = a; o->t[o->nt][1] = b; o->t[o->nt][2] = c; o->nt++; } }
 
-static void face_out(const Mesh *m, const SmBlock *b, const Face *f, FaceOut *o) {
+static void face_out(Mesh *m, const SmBlock *b, const Face *f, FaceOut *o) {
     int N = m->p->segments; GV g; int k;
     V3 P[3]; for (k = 0; k < 3; k++) P[k] = m->wpos[f->w[k]];
     o->nv = 0; o->nt = 0;
@@ -205,8 +212,123 @@ static void face_out(const Mesh *m, const SmBlock *b, const Face *f, FaceOut *o)
     }
 }
 
+
+// ---- soft shadows: rays from each vertex against the level (a small BVH over the triangles) ----
+typedef struct { f32 mn[3], mx[3]; int a, n; } BNode;   // n > 0: leaf of tris [a, a+n); else children a, a+1
+typedef struct { s16 p[3]; s8 n[3]; u8 used, shade; } AoCache;
+#define AO_CACHE 65536
+typedef struct { BNode *nodes; int nn; int *tri; V3 *p0, *e1, *e2; int nt; f32 radius; int rays; f32 strength; AoCache *cache; int ncache; } Bvh;
+
+static void bvh_bounds(Bvh *b, int first, int n, f32 *mn, f32 *mx, int cent) {
+    int i, k; for (k = 0; k < 3; k++) { mn[k] = 1e30f; mx[k] = -1e30f; }
+    for (i = first; i < first + n; i++) {
+        int t = b->tri[i]; V3 v[3]; v[0] = b->p0[t]; v[1] = vadd(b->p0[t], b->e1[t]); v[2] = vadd(b->p0[t], b->e2[t]);
+        if (cent) { V3 c = vmul(vadd(vadd(v[0], v[1]), v[2]), 1.0f / 3); v[0] = v[1] = v[2] = c; }
+        for (k = 0; k < 3; k++) { f32 *q = &v[k].x;
+            if (q[0] < mn[0]) mn[0] = q[0]; if (q[1] < mn[1]) mn[1] = q[1]; if (q[2] < mn[2]) mn[2] = q[2];
+            if (q[0] > mx[0]) mx[0] = q[0]; if (q[1] > mx[1]) mx[1] = q[1]; if (q[2] > mx[2]) mx[2] = q[2]; }
+    }
+}
+static int bvh_build(Bvh *b) {
+    int stack[64], sp = 0; b->nn = 1;
+    b->nodes[0].a = 0; b->nodes[0].n = b->nt; stack[sp++] = 0;
+    while (sp) {
+        BNode *nd = &b->nodes[stack[--sp]]; int first = nd->a, n = nd->n, ax, i, j; f32 cmn[3], cmx[3], mid;
+        bvh_bounds(b, first, n, nd->mn, nd->mx, 0);
+        if (n <= 4) continue;
+        bvh_bounds(b, first, n, cmn, cmx, 1);
+        ax = 0; if (cmx[1] - cmn[1] > cmx[ax] - cmn[ax]) ax = 1; if (cmx[2] - cmn[2] > cmx[ax] - cmn[ax]) ax = 2;
+        mid = (cmn[ax] + cmx[ax]) * 0.5f;
+        for (i = first, j = first + n - 1; i <= j;) {
+            int t = b->tri[i]; V3 c = vmul(vadd(vadd(vmul(b->p0[t], 3), b->e1[t]), b->e2[t]), 1.0f / 3);
+            if ((&c.x)[ax] < mid) i++; else { int x = b->tri[i]; b->tri[i] = b->tri[j]; b->tri[j] = x; j--; }
+        }
+        int nl = i - first; if (nl == 0 || nl == n) nl = n / 2;
+        if (sp + 2 > 64) continue;
+        int c0 = b->nn; b->nn += 2;
+        b->nodes[c0].a = first; b->nodes[c0].n = nl; b->nodes[c0 + 1].a = first + nl; b->nodes[c0 + 1].n = n - nl;
+        nd->a = c0; nd->n = 0;
+        stack[sp++] = c0; stack[sp++] = c0 + 1;
+    }
+    return 1;
+}
+static int ray_box(const BNode *nd, V3 o, V3 inv, f32 tmax) {
+    f32 t0 = 0, t1 = tmax; int k;
+    for (k = 0; k < 3; k++) {
+        f32 a = ((&o.x)[k]), iv = (&inv.x)[k];
+        f32 ta = (nd->mn[k] - a) * iv, tb = (nd->mx[k] - a) * iv;
+        if (ta > tb) { f32 x = ta; ta = tb; tb = x; }
+        if (ta > t0) t0 = ta; if (tb < t1) t1 = tb;
+        if (t0 > t1) return 0;
+    }
+    return 1;
+}
+static int ray_hit(const Bvh *b, V3 o, V3 d, f32 tmax) {
+    int stack[64], sp = 0; V3 inv = v3(1.0f / (d.x != 0 ? d.x : 1e-9f), 1.0f / (d.y != 0 ? d.y : 1e-9f), 1.0f / (d.z != 0 ? d.z : 1e-9f));
+    stack[sp++] = 0;
+    while (sp) {
+        const BNode *nd = &b->nodes[stack[--sp]];
+        if (!ray_box(nd, o, inv, tmax)) continue;
+        if (nd->n == 0) { if (sp + 2 <= 64) { stack[sp++] = nd->a; stack[sp++] = nd->a + 1; } continue; }
+        int i;
+        for (i = nd->a; i < nd->a + nd->n; i++) {
+            int t = b->tri[i]; V3 e1 = b->e1[t], e2 = b->e2[t], pv = vcross(d, e2); f32 det = vdot(e1, pv);
+            if (det > -1e-6f && det < 1e-6f) continue;
+            f32 id = 1.0f / det; V3 tv = vsub(o, b->p0[t]); f32 u = vdot(tv, pv) * id; if (u < 0 || u > 1) continue;
+            V3 qv = vcross(tv, e1); f32 v = vdot(d, qv) * id; if (v < 0 || u + v > 1) continue;
+            f32 tt = vdot(e2, qv) * id; if (tt > 0 && tt < tmax) return 1;
+        }
+    }
+    return 0;
+}
+// cosine-weighted directions around +Z (precomputed spiral), and 8 turns to vary them per vertex
+static const f32 ao_dirs[32][3] = {
+#define D(x, y, z) { x, y, z }
+    D(0.125f, 0.000f, 0.992f), D(-0.160f, 0.146f, 0.976f), D(0.024f, -0.278f, 0.960f), D(0.201f, 0.262f, 0.944f),
+    D(-0.369f, -0.065f, 0.927f), D(0.350f, -0.223f, 0.910f), D(-0.117f, 0.435f, 0.893f), D(-0.223f, -0.430f, 0.875f),
+    D(0.484f, 0.177f, 0.857f), D(-0.504f, 0.208f, 0.839f), D(0.243f, -0.519f, 0.820f), D(0.179f, 0.572f, 0.800f),
+    D(-0.541f, -0.313f, 0.781f), D(0.634f, -0.139f, 0.760f), D(-0.387f, 0.551f, 0.740f), D(-0.089f, -0.690f, 0.718f),
+    D(0.549f, 0.463f, 0.696f), D(-0.739f, 0.031f, 0.673f), D(0.539f, -0.536f, 0.650f), D(-0.036f, 0.780f, 0.625f),
+    D(-0.513f, -0.615f, 0.599f), D(0.812f, 0.109f, 0.573f), D(-0.688f, 0.479f, 0.545f), D(0.188f, -0.836f, 0.515f),
+    D(0.435f, 0.759f, 0.484f), D(-0.850f, -0.271f, 0.451f), D(0.826f, -0.382f, 0.415f), D(-0.358f, 0.855f, 0.375f),
+    D(-0.319f, -0.888f, 0.331f), D(0.850f, 0.447f, 0.280f), D(-0.944f, 0.249f, 0.217f), D(0.537f, -0.835f, 0.125f)
+#undef D
+};
+static const f32 ao_rot[8][2] = { {1, 0}, {0.707f, 0.707f}, {0, 1}, {-0.707f, 0.707f}, {-1, 0}, {-0.707f, -0.707f}, {0, -1}, {0.707f, -0.707f} };
+static u8 ao_shade_calc(const Bvh *b, V3 p, V3 n);
+// Same spot and facing as before (shared corners, other batches): reuse the answer.
+static u8 ao_shade(Bvh *b, V3 p, V3 n) {
+    if (!b || b->strength <= 0 || vdot(n, n) < 0.5f) return 255;
+    if (!b->cache) return ao_shade_calc(b, p, n);
+    s16 key[3] = { (s16)p.x, (s16)p.y, (s16)p.z }; s8 nk[3] = { (s8)(n.x * 100), (s8)(n.y * 100), (s8)(n.z * 100) };
+    u32 h = hash3(key[0], key[1], key[2], nk[0] * 65536 + nk[1] * 256 + nk[2]) & (AO_CACHE - 1);
+    for (;;) {
+        AoCache *c = &b->cache[h];
+        if (!c->used) {
+            u8 r = ao_shade_calc(b, p, n);
+            if (b->ncache < AO_CACHE * 3 / 4) { c->used = 1; c->p[0] = key[0]; c->p[1] = key[1]; c->p[2] = key[2]; c->n[0] = nk[0]; c->n[1] = nk[1]; c->n[2] = nk[2]; c->shade = r; b->ncache++; }
+            return r;
+        }
+        if (c->p[0] == key[0] && c->p[1] == key[1] && c->p[2] == key[2] && c->n[0] == nk[0] && c->n[1] == nk[1] && c->n[2] == nk[2]) return c->shade;
+        h = (h + 1) & (AO_CACHE - 1);
+    }
+}
+static u8 ao_shade_calc(const Bvh *b, V3 p, V3 n) {
+    V3 t = vnorm(vcross(n, (n.y > 0.9f || n.y < -0.9f) ? v3(1, 0, 0) : v3(0, 1, 0))), bt = vcross(n, t);
+    u32 h = hash3((int)p.x, (int)p.y, (int)p.z, 5); const f32 *r = ao_rot[h & 7];
+    V3 tt = vadd(vmul(t, r[0]), vmul(bt, r[1])), bb = vcross(n, tt);
+    V3 o = vadd(p, vmul(n, 4.0f)); int i, hits = 0, step = 32 / b->rays;
+    for (i = 0; i < b->rays; i++) {
+        const f32 *q = ao_dirs[(i * step + (h >> 3) % step) & 31];
+        V3 d = vadd(vadd(vmul(tt, q[0]), vmul(bb, q[1])), vmul(n, q[2]));
+        hits += ray_hit(b, o, d, b->radius);
+    }
+    f32 open = 1.0f - (f32)hits / b->rays, m = 1.0f - b->strength * (1.0f - open);
+    return (u8)(m * 255 + 0.5f);
+}
+
 // ---- display list writer ----
-typedef struct { u32 *dl; u32 ndl; SmVtx *vtx; SmSrc *src; u32 nv; int dry; GV batch[BATCH]; int nb; u8 tris[BATCH * 4][3]; int nt; } Writer;
+typedef struct { u32 *dl; u32 ndl; SmVtx *vtx; SmSrc *src; u32 nv; int dry; Bvh *bvh; GV batch[BATCH]; int nb; u8 tris[BATCH * 4][3]; int nt; } Writer;
 static void put(Writer *w, u32 a, u32 b) { if (!w->dry) { w->dl[w->ndl * 2] = a; w->dl[w->ndl * 2 + 1] = b; } w->ndl++; }
 static void flush(Writer *w) {
     int i;
@@ -216,7 +338,7 @@ static void flush(Writer *w) {
             SmVtx *v = &w->vtx[w->nv + i]; GV *g = &w->batch[i];
             v->ob[0] = g->pos[0]; v->ob[1] = g->pos[1]; v->ob[2] = g->pos[2]; v->flag = 0;
             v->tc[0] = g->tc[0]; v->tc[1] = g->tc[1]; v->cn[0] = v->cn[1] = v->cn[2] = v->cn[3] = 0xFF;
-            w->src[w->nv + i] = g->src;
+            w->src[w->nv + i] = g->src; w->src[w->nv + i].shade = ao_shade(w->bvh, v3(g->pos[0], g->pos[1], g->pos[2]), g->n);
         }
     }
     put(w, (0x01u << 24) | ((u32)w->nb << 12) | ((u32)w->nb << 1), w->dry ? 0 : sm_phys(&w->vtx[w->nv]));
@@ -247,7 +369,7 @@ static void add_tri(Writer *w, const GV *g0, const GV *g1, const GV *g2) {
 }
 
 // Re-emits block bi's DL: geometry runs replaced by the generated triangles, everything else copied.
-static void emit_block(const Mesh *m, const SmBlock *b, int bi, int face0, Writer *w, FaceOut *fo) {
+static void emit_block(Mesh *m, const SmBlock *b, int bi, int face0, Writer *w, FaceOut *fo) {
     const u32 *dl = b->dl; int i, fi = face0;
     for (i = 0;; i++) {
         u32 w0 = dl[i * 2], w1 = dl[i * 2 + 1], op = w0 >> 24;
@@ -403,7 +525,28 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool_mem, u3
     for (i = 0; i < nf; i++) { Face *f = &m->f[i]; if (f->degenerate) continue; for (k = 0; k < 3; k++) if (m->e[f->e[k]].curved) f->curved = 1; }
     for (i = 0; i < nf; i++) { Face *f = &m->f[i]; if (f->curved) for (k = 0; k < 3; k++) m->e[f->e[k]].split = 1; }
 
-    // 7. write each block: a dry run to size it, then for real
+    // 7. soft shadows: a BVH over the solid (first pass) triangles
+    Bvh bvh, *bvhp = 0;
+    if (p->ao_strength > 0 && p->ao_rays > 0) {
+        int nt = 0;
+        for (i = 0; i < nf; i++) if (!m->f[i].degenerate && blocks[m->f[i].block].group == 0) nt++;
+        bvh.nt = nt; bvh.radius = p->ao_radius; bvh.rays = p->ao_rays > 32 ? 32 : p->ao_rays; bvh.strength = p->ao_strength;
+        bvh.tri = alloc_hi(&pool, sizeof(int) * (nt + 1)); bvh.p0 = alloc_hi(&pool, sizeof(V3) * (nf + 1));
+        bvh.e1 = alloc_hi(&pool, sizeof(V3) * (nf + 1)); bvh.e2 = alloc_hi(&pool, sizeof(V3) * (nf + 1));
+        bvh.nodes = alloc_hi(&pool, sizeof(BNode) * (2 * nt + 2));
+        if (pool.fail) return 0;
+        for (i = 0, k = 0; i < nf; i++) {
+            Face *f = &m->f[i];
+            bvh.p0[i] = m->wpos[f->w[0]]; bvh.e1[i] = vsub(m->wpos[f->w[1]], m->wpos[f->w[0]]); bvh.e2[i] = vsub(m->wpos[f->w[2]], m->wpos[f->w[0]]);
+            if (!f->degenerate && blocks[f->block].group == 0) bvh.tri[k++] = i;
+        }
+        bvh.cache = alloc_hi(&pool, sizeof(AoCache) * AO_CACHE); bvh.ncache = 0;
+        if (pool.fail) return 0;
+        zero(bvh.cache, sizeof(AoCache) * AO_CACHE);
+        if (nt > 0) { bvh_build(&bvh); bvhp = &bvh; }
+    }
+
+    // 8. write each block: a dry run to size it, then for real
     FaceOut *fo = alloc_hi(&pool, sizeof(FaceOut)); Writer *w = alloc_hi(&pool, sizeof(Writer));
     if (pool.fail) return 0;
     for (bi = 0; bi < nblocks; bi++) {
@@ -412,7 +555,7 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool_mem, u3
         u32 ndl = w->ndl, nv = w->nv;
         u32 *dl = alloc_lo(&pool, ndl * 8); SmVtx *vt = alloc_lo(&pool, nv * sizeof(SmVtx) + 8); SmSrc *sr = alloc_lo(&pool, nv * sizeof(SmSrc) + 8);
         if (pool.fail) break;
-        zero(w, sizeof(*w)); w->dl = dl; w->vtx = vt; w->src = sr; emit_block(m, &blocks[bi], bi, face0[bi], w, fo);
+        zero(w, sizeof(*w)); w->dl = dl; w->vtx = vt; w->src = sr; w->bvh = bvhp; emit_block(m, &blocks[bi], bi, face0[bi], w, fo);
         blocks[bi].new_dl = dl; blocks[bi].new_vtx = vt; blocks[bi].src = sr; blocks[bi].new_count = nv;
         sm_update_colors(&blocks[bi], blocks[bi].vtx);
     }
@@ -429,8 +572,11 @@ void sm_update_colors(const SmBlock *b, const SmVtx *lit) {
     for (i = 0; i < b->new_count; i++) {
         const SmSrc *s = &b->src[i]; SmVtx *v = &b->new_vtx[i];
         const u8 *ca = lit[s->a].cn;
-        if (s->wb == 0 && s->wc == 0) { v->cn[0] = ca[0]; v->cn[1] = ca[1]; v->cn[2] = ca[2]; v->cn[3] = ca[3]; continue; }
-        const u8 *cb = lit[s->b].cn, *cc = lit[s->c].cn; u32 wa = 255 - s->wb - s->wc;
-        for (k = 0; k < 4; k++) v->cn[k] = (u8)((ca[k] * wa + cb[k] * s->wb + cc[k] * s->wc + 127) / 255);
+        if (s->wb == 0 && s->wc == 0) { v->cn[0] = ca[0]; v->cn[1] = ca[1]; v->cn[2] = ca[2]; v->cn[3] = ca[3]; }
+        else {
+            const u8 *cb = lit[s->b].cn, *cc = lit[s->c].cn; u32 wa = 255 - s->wb - s->wc;
+            for (k = 0; k < 4; k++) v->cn[k] = (u8)((ca[k] * wa + cb[k] * s->wb + cc[k] * s->wc + 127) / 255);
+        }
+        if (s->shade != 255) for (k = 0; k < 3; k++) v->cn[k] = (u8)((v->cn[k] * (u32)s->shade + 127) / 255);
     }
 }
