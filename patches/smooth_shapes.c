@@ -105,8 +105,20 @@ static int sky_state;   // 0 original, 1 remastered
 static void sky_update(int on) {
     int i, k;
     if (on == sky_state) return;
+    if (sky_state) for (i = 0; i < 96; i++) D_global_asm_80754EF8[i] = sky_original[i];
     if (on) {
         for (i = 0; i < 96; i++) sky_original[i] = D_global_asm_80754EF8[i];
+        if (on == 2) {
+            // Toon: bright, saturated overhead and an almost white horizon
+            for (i = 0; i < 8; i++) {
+                u8 *top = &D_global_asm_80754EF8[i * 12], *hz = &D_global_asm_80754EF8[i * 12 + 3];
+                int l = (top[0] * 3 + top[1] * 6 + top[2]) / 10;
+                for (k = 0; k < 3; k++) { int c = l + (top[k] - l) * 16 / 10; c = c * 11 / 10; top[k] = (u8)(c < 0 ? 0 : (c > 255 ? 255 : c)); }
+                for (k = 0; k < 3; k++) hz[k] = (u8)(hz[k] + (255 - hz[k]) * 6 / 10);
+            }
+            sky_state = on;
+            return;
+        }
         for (i = 0; i < 8; i++) {
             u8 *top = &D_global_asm_80754EF8[i * 12], *hz = &D_global_asm_80754EF8[i * 12 + 3];
             // overhead: deeper, keeping the hue (blue kept more than red and green)
@@ -114,8 +126,6 @@ static void sky_update(int on) {
             // horizon: a third of the way to white
             for (k = 0; k < 3; k++) hz[k] = (u8)(hz[k] + (255 - hz[k]) * 3 / 10);
         }
-    } else {
-        for (i = 0; i < 96; i++) D_global_asm_80754EF8[i] = sky_original[i];
     }
     sky_state = on;
 }
@@ -128,7 +138,7 @@ static u32 sm_frames;
 void smooth_shapes_frame(void) {
     int opts = recomp_get_smooth_shapes();
     sm_frames++;
-    sky_update((opts >> 5) & 1);
+    sky_update((opts >> 7) & 3);
     opts &= 0x5F;   // the parts that need the level rebuilt (not the sky)
     if (sm_map == 0 || sm_map != D_global_asm_807F5DE0) return;
     if (sm_target < 0) {

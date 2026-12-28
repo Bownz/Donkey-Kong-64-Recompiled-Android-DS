@@ -889,10 +889,10 @@ index 5a331aa..5dc6015 100644
                      if (frame == 0) {
 diff --git a/src/render/rt64_auto_hd.h b/src/render/rt64_auto_hd.h
 new file mode 100644
-index 0000000..c64dcce
+index 0000000..4948f94
 --- /dev/null
 +++ b/src/render/rt64_auto_hd.h
-@@ -0,0 +1,468 @@
+@@ -0,0 +1,500 @@
 +//
 +// RT64 Android: Auto-HD textures. Every texture the game loads is decoded on the CPU, cleaned
 +// up (the N64's dithering and 5-bit colour banding smoothed out), upscaled 4x (2x for larger
@@ -954,6 +954,12 @@ index 0000000..c64dcce
 +        inline State &state() {
 +            static State *s = new State();   // never destroyed (its thread lives until the process ends)
 +            return *s;
++        }
++
++        // Toon style: textures flattened into clean painted colour after upscaling.
++        inline std::atomic<int> &toonStyle() {
++            static std::atomic<int> t{ 0 };
++            return t;
 +        }
 +
 +        // 0 off, 1 fast, 2 best
@@ -1167,6 +1173,11 @@ index 0000000..c64dcce
 +                up = upscale(img, (std::max(w, h) <= 64) ? 4 : 2);
 +                sharpen(up, 0.55f, 1.08f);
 +            }
++            if (toonStyle().load()) {
++                // painted look: wide edge-keeping smoothing (twice at half size, once at full), bolder colour
++                for (int pass = 0; pass < 3; pass++) denoise(up, pass < 2 ? 0.14f : 0.08f);
++                sharpen(up, 0.25f, 1.22f);
++            }
 +            if (cutout && anyAlpha) for (size_t i = 3; i < up.p.size(); i += 4) up.p[i] = up.p[i] >= 0.5f ? 1.0f : 0.0f;
 +            mipChain(up, cutout && anyAlpha, levels, sizes);
 +        }
@@ -1275,7 +1286,7 @@ index 0000000..c64dcce
 +                std::string cacheFile;
 +                {
 +                    std::unique_lock lock(s.mutex);
-+                    if (!s.cacheDir.empty()) cacheFile = s.cacheDir + "/" + ReplacementDatabase::hashToString(job.hash) + (quality >= 2 ? "-b" : "-f") + ".png";
++                    if (!s.cacheDir.empty()) cacheFile = s.cacheDir + "/" + ReplacementDatabase::hashToString(job.hash) + (quality >= 2 ? "-b" : "-f") + (toonStyle().load() ? "t" : "") + ".png";
 +                }
 +                bool loaded = false;
 +                if (!cacheFile.empty()) {
@@ -1314,6 +1325,8 @@ index 0000000..c64dcce
 +                    s.pending.erase(job.hash);
 +                    if ((s.cache != cache) || (quality != enabled().load())) { if (s.cache != cache) delete texture; else { s.ours.insert(texture); } s.idle.notify_all(); continue; }
 +                    s.done[quality][job.hash] = texture; s.ours.insert(texture); s.bytes += texture->memorySize;
++                    static uint32_t made = 0;
++                    if ((++made == 1) || (made % 25 == 0)) fprintf(stderr, "[RT64] HD Textures: %u made (%s), %u waiting, %u MB\n", made, loaded ? "from the saved copy" : "upscaled", uint32_t(s.jobs.size()), uint32_t(s.bytes >> 20));
 +                    s.idle.notify_all();
 +                }
 +                {
@@ -1346,16 +1359,35 @@ index 0000000..c64dcce
 +
 +// On/off from the app. Turning it off puts the original textures back (on the next upload pass).
 +// level: 0 off, 1 fast, 2 best. cacheDir: where finished HD textures are kept (may be null).
-+extern "C" void rt64_set_auto_hd(int level, const char *cacheDir) {
++extern "C" void rt64_set_auto_hd(int level, const char *cacheDir, int toon) {
++    // Called every frame by the game (and on changes); only does something when a value changes.
 +    {
 +        RT64::AutoHD::State &s = RT64::AutoHD::state();
 +        std::unique_lock lock(s.mutex);
-+        s.cacheDir = (cacheDir != nullptr) ? cacheDir : "";
-+        if (!s.cacheDir.empty()) { std::error_code ec; std::filesystem::create_directories(s.cacheDir, ec); }
-+        if (level != RT64::AutoHD::enabled().load()) { s.jobs.clear(); s.pending.clear(); }
++        const std::string dir = (cacheDir != nullptr) ? cacheDir : "";
++        if (dir != s.cacheDir) {
++            s.cacheDir = dir;
++            if (!s.cacheDir.empty()) { std::error_code ec; std::filesystem::create_directories(s.cacheDir, ec); }
++        }
 +    }
++    int key = level | (toon ? 4 : 0);
++    static std::atomic<int> lastKey{ 0 };
++    const int oldKey = lastKey.exchange(key);
++    if (oldKey == key) return;
++    {
++        RT64::AutoHD::State &s = RT64::AutoHD::state();
++        std::unique_lock lock(s.mutex);
++        s.jobs.clear(); s.pending.clear();
++        if ((oldKey & 4) != (key & 4)) { for (auto &d : s.done) d.clear(); }   // made in the other style: make again (old ones stay alive, still in use)
++    }
++    RT64::AutoHD::toonStyle() = toon ? 1 : 0;
 +    const int was = RT64::AutoHD::enabled().exchange(level);
-+    if (was == level) return;
++    fprintf(stderr, "[RT64] HD Textures: %s%s (was %d), saved to %s\n", level == 0 ? "off" : (level == 1 ? "fast" : "best"), toon ? ", toon" : "", was, (cacheDir != nullptr) ? cacheDir : "(nowhere)");
++#if defined(RT64_AUTO_HD_NCNN)
++    fprintf(stderr, "[RT64] HD Textures: AI upscaler built in\n");
++#else
++    fprintf(stderr, "[RT64] HD Textures: no AI upscaler in this build, using the filter\n");
++#endif
 +    if (was > 0) RT64::AutoHD::state().clearRequested = true;
 +    if (level > 0) RT64::AutoHD::state().rescanRequested = true;   // do the textures already loaded too
 +    RT64::TextureCache *cache = RT64::AutoHD::state().cache;
@@ -1987,7 +2019,7 @@ index d1c5273..0f14d91 100644
              pipelineDesc.renderTargetCount = 1;
              pipelineDesc.pipelineLayout = videoInterfaceNearest.pipelineLayout.get();
 diff --git a/src/render/rt64_texture_cache.cpp b/src/render/rt64_texture_cache.cpp
-index 0848f3e..43d9929 100644
+index 0848f3e..79b309e 100644
 --- a/src/render/rt64_texture_cache.cpp
 +++ b/src/render/rt64_texture_cache.cpp
 @@ -19,9 +19,15 @@
@@ -2156,7 +2188,7 @@ index 0848f3e..43d9929 100644
                          descSet->setTexture(descSet->TMEM, dstTexture->tmem.get(), RenderTextureLayout::SHADER_READ);
                          descSet->setTexture(descSet->RGBA32, dstTexture->texture.get(), RenderTextureLayout::GENERAL);
                          beforeDecodeBarriers.emplace_back(dstTexture->texture.get(), RenderTextureLayout::GENERAL);
-@@ -1242,6 +1322,14 @@ namespace RT64 {
+@@ -1242,6 +1322,16 @@ namespace RT64 {
                          textureMap.replace(addition.hash, addition.texture, addition.shift == ReplacementShift::Half, addition.referenceCounted);
                      }
  
@@ -2165,13 +2197,15 @@ index 0848f3e..43d9929 100644
 +                        auto hit = textureMap.hashMap.find(result.first);
 +                        if ((hit != textureMap.hashMap.end()) && (textureMap.textureReplacements[hit->second] == nullptr || AutoHD::isOurs(textureMap.textureReplacements[hit->second])) && (AutoHD::enabled().load() > 0)) {
 +                            textureMap.replace(result.first, result.second, false, false);
++                            static uint32_t applied = 0;
++                            if ((++applied == 1) || (applied % 100 == 0)) fprintf(stderr, "[RT64] HD Textures: %u in use\n", applied);
 +                        }
 +                    }
 +
                      textureMap.replacementMap.evict(textureMap.evictedTextures);
                  }
  
-@@ -1270,10 +1358,17 @@ namespace RT64 {
+@@ -1270,10 +1360,17 @@ namespace RT64 {
          newUpload.loadTile = loadTile;
          newUpload.bytesTMEM = (bytes != nullptr) ? std::vector<uint8_t>(bytes, bytes + bytesCount) : std::vector<uint8_t>();
          newUpload.decodeTMEM = decodeTMEM;
@@ -2189,7 +2223,7 @@ index 0848f3e..43d9929 100644
          }
  
          uploadQueueChanged.notify_all();
-@@ -1718,6 +1813,54 @@ namespace RT64 {
+@@ -1718,6 +1815,54 @@ namespace RT64 {
          return textureMap.evict(submissionFrame, evictedHashes);
      }
  
@@ -2244,7 +2278,7 @@ index 0848f3e..43d9929 100644
      void TextureCache::incrementLock() {
          std::unique_lock lock(textureMapMutex);
          lockCounter++;
-@@ -1730,6 +1873,9 @@ namespace RT64 {
+@@ -1730,6 +1875,9 @@ namespace RT64 {
          if (lockCounter == 0) {
              // Delete evicted textures from texture map.
              for (Texture *texture : textureMap.evictedTextures) {
@@ -2587,14 +2621,15 @@ index 0000000..0dd800a
 +    RT64::TextureDump::enabled().store(!s.dir.empty(), std::memory_order_relaxed);
 +}
 diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
-index b4ff4e9..064f7f7 100644
+index b4ff4e9..b424184 100644
 --- a/src/render/rt64_vi_renderer.cpp
 +++ b/src/render/rt64_vi_renderer.cpp
-@@ -7,6 +7,18 @@
+@@ -7,6 +7,19 @@
  #include "shared/rt64_hlsl.h"
  #include "shared/rt64_video_interface.h"
  
 +#include <atomic>
++#include <cstdio>
 +
 +// Android: Colour Grade setting (Settings > Video), read every frame.
 +static std::atomic<int> &colorGradeLevel() {
@@ -2603,17 +2638,17 @@ index b4ff4e9..064f7f7 100644
 +}
 +
 +extern "C" void rt64_set_color_grade(int level) {
-+    colorGradeLevel().store(level, std::memory_order_relaxed);
++    if (colorGradeLevel().exchange(level) != level) fprintf(stderr, "[RT64] Graphics style: %s\n", level == 2 ? "toon" : (level == 1 ? "remaster" : "original"));
 +}
 +
  namespace RT64 {
      // VIRenderer
  
-@@ -77,6 +89,7 @@ namespace RT64 {
+@@ -77,6 +90,7 @@ namespace RT64 {
          pushConstants.videoResolution = computeHDSize(hlslpp::float2(p.vi->fbSize()), p.resolutionScale, p.downsamplingScale);
          pushConstants.textureResolution = { float(p.textureWidth), float(p.textureHeight) };
          pushConstants.gamma = p.vi->gamma();
-+        pushConstants.grade = colorGradeLevel().load(std::memory_order_relaxed) > 0 ? 1.0f : 0.0f;
++        pushConstants.grade = float(colorGradeLevel().load(std::memory_order_relaxed));
  
          p.commandList->setPipeline(shader->pipeline.get());
          p.commandList->setGraphicsPipelineLayout(shader->pipelineLayout.get());
@@ -2636,17 +2671,17 @@ index 973ee67..51aea3b 100644
  
  // This endian swapping function generates a DXC-LLVM code generation bug when optimizations are enabled. All files that include this 
 diff --git a/src/shaders/VideoInterfacePS.hlsl b/src/shaders/VideoInterfacePS.hlsl
-index 3f33475..426c952 100644
+index 3f33475..6a2d9dd 100644
 --- a/src/shaders/VideoInterfacePS.hlsl
 +++ b/src/shaders/VideoInterfacePS.hlsl
-@@ -32,10 +32,47 @@ float4 PixelAntialiasing(float2 uv) {
+@@ -32,10 +32,86 @@ float4 PixelAntialiasing(float2 uv) {
      return SampleInput(uvTexspace / gConstants.textureResolution);
  }
  
 +// Android: a "remastered" grade on the final picture: a soft glow around bright areas, a gentle
 +// S-curve and a little more colour, and a light vignette. Off when grade is 0.
 +float3 Grade(float2 texUV, float3 color) {
-+    const float g = gConstants.grade;
++    const float g = min(gConstants.grade, 1.0f);
 +    const float2 lowerRight = gConstants.videoResolution / gConstants.textureResolution;
 +    const float2 screenUV = texUV / lowerRight;
 +    const float2 texel = 1.0f / gConstants.textureResolution;
@@ -2676,6 +2711,40 @@ index 3f33475..426c952 100644
 +    return color;
 +}
 +
++// Android: toon style (grade 2): ink outlines where the picture changes sharply, lighting in
++// soft-edged bands, bold colour and a glow. Works on the finished picture, so on everything.
++float Luma(float3 c) { return dot(c, float3(0.299f, 0.587f, 0.114f)); }
++
++float3 Toon(float2 texUV, float3 color) {
++    const float2 lowerRight = gConstants.videoResolution / gConstants.textureResolution;
++    const float2 texel = 1.0f / gConstants.textureResolution;
++    // Edges from a slightly widened Sobel (1.5 texels), so fine texture noise doesn't outline.
++    const float2 o = texel * max(1.5f, gConstants.textureResolution.y / 720.0f * 1.5f);
++    float l00 = Luma(SampleInput(texUV + float2(-o.x, -o.y)).rgb), l10 = Luma(SampleInput(texUV + float2(0, -o.y)).rgb), l20 = Luma(SampleInput(texUV + float2(o.x, -o.y)).rgb);
++    float l01 = Luma(SampleInput(texUV + float2(-o.x, 0)).rgb), l21 = Luma(SampleInput(texUV + float2(o.x, 0)).rgb);
++    float l02 = Luma(SampleInput(texUV + float2(-o.x, o.y)).rgb), l12 = Luma(SampleInput(texUV + float2(0, o.y)).rgb), l22 = Luma(SampleInput(texUV + float2(o.x, o.y)).rgb);
++    float gx = (l20 + 2.0f * l21 + l22) - (l00 + 2.0f * l01 + l02);
++    float gy = (l02 + 2.0f * l12 + l22) - (l00 + 2.0f * l10 + l20);
++    float edge = sqrt(gx * gx + gy * gy);
++    // Smooth the colour a little (flat, painted look), then band the brightness.
++    float3 avg = (SampleInput(texUV + float2(-o.x, 0)).rgb + SampleInput(texUV + float2(o.x, 0)).rgb + SampleInput(texUV + float2(0, -o.y)).rgb + SampleInput(texUV + float2(0, o.y)).rgb) * 0.25f;
++    color = lerp(color, avg, 0.35f);
++    float l = max(Luma(color), 1e-4f);
++    const float bands = 4.0f;
++    float f = l * bands;
++    float lq = (floor(f) + smoothstep(0.38f, 0.62f, frac(f))) / bands;
++    lq = lerp(l, max(lq, 0.06f), 0.75f);
++    color *= lq / l;
++    // Bold colour, gentle contrast.
++    float lum = Luma(color);
++    color = saturate(lum + (color - lum) * 1.38f);
++    color = lerp(color, color * color * (3.0f - 2.0f * color), 0.15f);
++    // Ink outlines.
++    float ink = smoothstep(0.22f, 0.5f, edge);
++    color *= 1.0f - 0.78f * ink;
++    return color;
++}
++
  float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
  #ifdef PIXEL_ANTIALIASING
 -    return PixelAntialiasing(uv);
@@ -2684,8 +2753,13 @@ index 3f33475..426c952 100644
 -    return SampleInput((uv / gConstants.textureResolution) * gConstants.videoResolution);
 +    float4 result = SampleInput((uv / gConstants.textureResolution) * gConstants.videoResolution);
  #endif
-+    if (gConstants.grade > 0.0f) {
-+        result.rgb = Grade((uv / gConstants.textureResolution) * gConstants.videoResolution, result.rgb);
++    const float2 texUV = (uv / gConstants.textureResolution) * gConstants.videoResolution;
++    if (gConstants.grade > 1.5f) {
++        result.rgb = Toon(texUV, result.rgb);
++        result.rgb = Grade(texUV, result.rgb) ;
++    }
++    else if (gConstants.grade > 0.0f) {
++        result.rgb = Grade(texUV, result.rgb);
 +    }
 +    return result;
  }
