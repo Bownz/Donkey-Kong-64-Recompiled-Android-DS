@@ -40,9 +40,13 @@ static void sm_add(void **dl_slot, void **lit_slot, u8 type) {
     sm_nblocks++;
 }
 
-static void smooth_shapes_map_loaded(void) {
-    int opts = recomp_get_smooth_shapes(), level = opts & 0xF, shadows = (opts >> 4) & 1, c, t, e, n, bi;
-    sm_nblocks = 0; sm_geometry = 0;
+static void *sm_map;          // the map geometry the current state belongs to
+static int sm_built_opts;     // the settings the current display lists were made with
+static int sm_target = -1, sm_wait;
+
+static void sm_rebuild(int opts) {
+    int level = opts & 0xF, shadows = (opts >> 4) & 1, c, t, e, n, bi;
+    sm_nblocks = 0; sm_geometry = 0; sm_built_opts = opts;
     if (level <= 0 && !shadows) return;
     n = D_global_asm_807F6C28;
     if (n <= 0 || n > SM_MAXCHUNKS || chunk_array_pointer == 0) return;
@@ -66,13 +70,44 @@ static void smooth_shapes_map_loaded(void) {
     p.crease_cos = level >= 2 ? 0.50f : 0.574f;   // 60 / 55 degrees
     p.floor_lo = 0.75f; p.floor_hi = 0.92f;        // flat floors stay as they are (you walk on them)
     p.strength = level > 0 ? 1.0f : 0.0f;          // Soft Shadows alone: shapes unchanged
-    p.ao_strength = shadows ? 0.6f : 0.0f; p.ao_radius = 450.0f; p.ao_rays = 10;
+    p.ao_strength = shadows ? 0.75f : 0.0f; p.ao_radius = 450.0f; p.ao_rays = 10;
     u32 used = sm_build(sm_blocks, sm_nblocks, &p, sm_pool, SM_POOL_SIZE);
     if (used == 0 && level >= 2) { p.segments = 3; used = sm_build(sm_blocks, sm_nblocks, &p, sm_pool, SM_POOL_SIZE); }
-    if (used == 0) { sm_nblocks = 0; return; }
+    if (used == 0) { recomp_printf("Smooth Shapes: not enough memory for this area, left as it was\n"); sm_nblocks = 0; return; }
+    {
+        u32 nv = 0; int nb = 0;
+        for (bi = 0; bi < sm_nblocks; bi++) if (sm_blocks[bi].new_dl) { nv += sm_blocks[bi].new_count; nb++; }
+        recomp_printf("Smooth Shapes: shapes %d, shadows %d: %d of %d display lists rebuilt, %d vertices, %d KB\n",
+            level, shadows, nb, sm_nblocks, (int)nv, (int)(used / 1024));
+    }
     // Point the game at the new display lists.
     for (bi = 0; bi < sm_nblocks; bi++) if (sm_blocks[bi].new_dl) *sm_dl_slot[bi] = sm_blocks[bi].new_dl;
     sm_geometry = D_global_asm_807F5DE0;
+}
+
+// Back to the game's own display lists.
+static void sm_restore(void) {
+    int bi;
+    for (bi = 0; bi < sm_nblocks; bi++) if (sm_blocks[bi].new_dl && *sm_dl_slot[bi] == sm_blocks[bi].new_dl) *sm_dl_slot[bi] = (void *)sm_blocks[bi].dl;
+    sm_nblocks = 0; sm_geometry = 0; sm_built_opts = 0;
+}
+
+// Called once per drawn frame (patches_main.c): a change to the settings applies straight away.
+// Going back to the original lists is immediate; building new ones waits a few frames so the
+// renderer has finished with the old ones before their memory is reused.
+void smooth_shapes_frame(void) {
+    int opts;
+    if (sm_map == 0 || sm_map != D_global_asm_807F5DE0) return;
+    opts = recomp_get_smooth_shapes();
+    if (sm_target < 0) {
+        if (opts == sm_built_opts) return;
+        sm_restore(); sm_target = opts; sm_wait = 4;
+        recomp_printf("Smooth Shapes: settings changed\n");
+    }
+    if (opts != sm_target) { sm_target = opts; sm_wait = 4; }
+    if (--sm_wait > 0) return;
+    if (sm_target != 0) sm_rebuild(sm_target);
+    sm_target = -1;
 }
 
 // Called by the chunk drawing (patches_main.c) just before a chunk's pass is drawn.
@@ -89,5 +124,6 @@ void smooth_shapes_before_draw(s32 chunk, s32 type) {
 // End of the map geometry setup (func_global_asm_8062F050).
 RECOMP_PATCH void func_global_asm_8062F318(void) {
     D_global_asm_807F5FED = 1;
-    smooth_shapes_map_loaded();
+    sm_map = D_global_asm_807F5DE0; sm_target = -1;
+    sm_rebuild(recomp_get_smooth_shapes());
 }

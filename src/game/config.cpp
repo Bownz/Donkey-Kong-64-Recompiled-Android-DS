@@ -1003,7 +1003,7 @@ static void add_graphics_options(recomp::config::Config &config) {
         "Smooth Shapes (Experimental)",
         "Rounds off the blocky shapes of rocks, hills and other scenery by curving them and splitting them into more triangles. "
         "Sharp corners and flat floors are left as they are. <recomp-color primary>High</recomp-color> is rounder but heavier on the phone. "
-        "Takes effect when the next area loads. Experimental: you may see the odd bump or gap.",
+        "Experimental: you may see the odd bump or gap.",
         smooth_shapes_options,
         0u
     );
@@ -1015,7 +1015,7 @@ static void add_graphics_options(recomp::config::Config &config) {
         soft_shadows_option,
         "Soft Shadows (Experimental)",
         "Darkens corners, crevices and the ground under overhangs, for more depth than the original lighting. "
-        "Worked out when an area loads, so loading takes a moment longer. Takes effect when the next area loads.",
+        "Worked out when an area loads (or when you change this), so that takes a moment longer.",
         EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
         0u
     );
