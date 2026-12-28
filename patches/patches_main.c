@@ -598,6 +598,8 @@ typedef struct Struct80655DD0_arg1 {
     void *unk8;
 } Struct80655DD0_arg1;
 
+void smooth_shapes_before_draw(s32 chunk, s32 type);
+
 Gfx *determineChunkFix(Gfx *dl, Chunk *ch) {
     if (cc_number_of_players == 1) {
         // Needed for screen squishes (lol)
@@ -669,6 +671,7 @@ RECOMP_PATCH Gfx *func_global_asm_80655DD0(Gfx * dl, Struct80655DD0_arg1 * arg1,
                     gSPMatrix(dl++, osVirtualToPhysical(D_global_asm_807F7074), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
                     gSPSegment(dl++, 0x06, osVirtualToPhysical(chunk_array_pointer[var_s6].unk58));
                     gSPSegment(dl++, 0x07, osVirtualToPhysical(D_global_asm_807F5DEC));
+                    smooth_shapes_before_draw(var_s6, 0);
                     dl = func_global_asm_80656B98(dl, var_s6, 0);
                     gDPPipeSync(dl++);
                     gSPMatrix(dl++, &D_2000180, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
@@ -677,6 +680,7 @@ RECOMP_PATCH Gfx *func_global_asm_80655DD0(Gfx * dl, Struct80655DD0_arg1 * arg1,
                     gSPMatrix(dl++, osVirtualToPhysical(D_global_asm_807F7074), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
                     gSPSegment(dl++, 0x06, osVirtualToPhysical(chunk_array_pointer[var_s6].unk58));
                     gSPSegment(dl++, 0x07, osVirtualToPhysical(D_global_asm_807F5DEC));
+                    smooth_shapes_before_draw(var_s6, 2);
                     dl = func_global_asm_80656B98(dl, var_s6, 2);
                     gSPMatrix(dl++, &D_2000180, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
                 }
@@ -698,6 +702,7 @@ RECOMP_PATCH Gfx *func_global_asm_80655DD0(Gfx * dl, Struct80655DD0_arg1 * arg1,
                     gSPMatrix(dl++, osVirtualToPhysical(D_global_asm_807F7074), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
                     gSPSegment(dl++, 0x06, osVirtualToPhysical(chunk_array_pointer[var_s6].unk58));
                     gSPSegment(dl++, 0x07, osVirtualToPhysical(D_global_asm_807F5DEC));
+                    smooth_shapes_before_draw(var_s6, 1);
                     dl = func_global_asm_80656B98(dl, var_s6, 1);
                     gSPMatrix(dl++, &D_2000180, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
                     gDPPipeSync(dl++);
@@ -706,6 +711,7 @@ RECOMP_PATCH Gfx *func_global_asm_80655DD0(Gfx * dl, Struct80655DD0_arg1 * arg1,
                     gSPMatrix(dl++, osVirtualToPhysical(D_global_asm_807F7074), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
                     gSPSegment(dl++, 0x06, osVirtualToPhysical(chunk_array_pointer[var_s6].unk58));
                     gSPSegment(dl++, 0x07, osVirtualToPhysical(D_global_asm_807F5DEC));
+                    smooth_shapes_before_draw(var_s6, 3);
                     dl = func_global_asm_80656B98(dl, var_s6, 3);
                     gDPPipeSync(dl++);
                     gSPMatrix(dl++, &D_2000180, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);

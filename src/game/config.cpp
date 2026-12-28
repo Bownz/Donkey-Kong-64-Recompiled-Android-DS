@@ -990,6 +990,24 @@ static void add_graphics_options(recomp::config::Config &config) {
             }
         });
 
+    // Android: Smooth Shapes (experimental). When an area loads, its level geometry is rounded off
+    // and split into more triangles (patches/smooth_shapes.c); the change shows from the next area.
+    static const std::string smooth_shapes_option = "android_smooth_shapes";
+    static EnumOptionVector smooth_shapes_options = {
+        {0u, "Off", "Off"},
+        {1u, "On", "On"},
+        {2u, "High", "High"},
+    };
+    config.add_enum_option(
+        smooth_shapes_option,
+        "Smooth Shapes (Experimental)",
+        "Rounds off the blocky shapes of rocks, hills and other scenery by curving them and splitting them into more triangles. "
+        "Sharp corners and flat floors are left as they are. <recomp-color primary>High</recomp-color> is rounder but heavier on the phone. "
+        "Takes effect when the next area loads. Experimental: you may see the odd bump or gap.",
+        smooth_shapes_options,
+        0u
+    );
+
     // Android: RT64's "idle work", a tiny GPU job every millisecond between frames that stops
     // the GPU clocking right down. The performance hints now do that job, so it's off by default
     // (less heat, so less throttling later on); kept as an option to compare.
@@ -1017,6 +1035,14 @@ static void add_graphics_options(recomp::config::Config &config) {
 
 dk64::CutsceneBordersMode dk64::get_cutscene_borders() {
     return get_graphics_config_enum_value<dk64::CutsceneBordersMode>(dk64::configkeys::graphics::cutscene_borders);
+}
+
+extern "C" int dk64_get_smooth_shapes() {
+#if defined(__ANDROID__)
+    return (int)get_graphics_config_enum_value<uint32_t>("android_smooth_shapes");
+#else
+    return 0;
+#endif
 }
 
 int dk64::get_draw_distance() {

@@ -396,6 +396,11 @@ extern "C" void recomp_get_sfx_volume(uint8_t* rdram, recomp_context* ctx) {
     _return(ctx, dk64::get_sfx_volume() / 2.5f);
 }
 
+extern "C" int dk64_get_smooth_shapes();
+extern "C" void recomp_get_smooth_shapes(uint8_t* rdram, recomp_context* ctx) {
+    _return(ctx, dk64_get_smooth_shapes());
+}
+
 extern "C" void recomp_get_draw_distance(uint8_t* rdram, recomp_context* ctx) {
     _return(ctx, dk64::get_draw_distance() * 50.0f);
 }
