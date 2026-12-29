@@ -939,3 +939,29 @@ RECOMP_PATCH f32 func_global_asm_8065CFB8(s16 arg0, f32 arg1) {
     }
     return arg1;
 }
+// File release (code_6AF80.c). Files handed over by a mod through
+// recomp_on_asset_file_load_override (above) are copies that were never put in the file cache, so
+// the cache lookup finds nothing and leaves the two indexes unset; the original then wrote through
+// them anyway and corrupted memory. Same as the original otherwise.
+s32 func_global_asm_8066B9F4(void *arg0);
+void func_global_asm_8066BC00(void *arg0, s32 *arg1, s32 *arg2);
+void func_global_asm_8061134C(void *arg0);
+extern u8 D_global_asm_807F967D;
+
+RECOMP_PATCH void func_global_asm_8066B434(void *arg0, s32 arg1, s32 arg2) {
+    s32 sp1C = -1;
+    s32 sp18 = -1;
+
+    if (func_global_asm_8066B9F4(arg0) == 0) {
+        func_global_asm_8066BC00(arg0, &sp1C, &sp18);
+        if (sp1C >= 0 && sp18 >= 0) {
+            func_global_asm_8066B4AC(sp1C, sp18, 0);
+        }
+        if (D_global_asm_807F967D == 0) {
+            func_global_asm_8061134C(arg0);
+        } else {
+            _free(arg0);
+        }
+    }
+    D_global_asm_807F967D = 0;
+}
