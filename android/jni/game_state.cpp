@@ -15,6 +15,7 @@
 #include <chrono>
 #include <string>
 #include <vector>
+#include <thread>
 
 #include "librecomp/mods.hpp"
 #include "gpu_driver.h"
@@ -24,6 +25,18 @@ extern "C" void dk64_android_slowdown_second(float fps, int map, int chunk);
 
 namespace {
     std::atomic<uint8_t*> g_rdram{nullptr};
+    std::atomic<int> g_rdram_readers{0};
+
+    // A read of RDRAM in progress. The pointer is taken after the count goes up, and
+    // dk64_android_set_rdram(nullptr) clears it and then waits for the count to reach 0,
+    // so the second screen never reads RDRAM after the game has released it.
+    struct RdramRead {
+        const uint8_t* p;
+        RdramRead() { g_rdram_readers.fetch_add(1); p = g_rdram.load(); }
+        ~RdramRead() { g_rdram_readers.fetch_sub(1); }
+        RdramRead(const RdramRead&) = delete;
+        RdramRead& operator=(const RdramRead&) = delete;
+    };
     std::atomic<bool> g_touch_kong_swap{false};
     std::atomic<bool> g_touch_feedback{true};
     std::atomic<int> g_bottom_buttons{1};
@@ -153,8 +166,14 @@ namespace {
 }
 
 // Called once from the renderer setup (RecompFrontend Android patch) with the RDRAM base.
+// Called again with nullptr when the game ends (RecompFrontend: RT64Context::shutdown).
 extern "C" void dk64_android_set_rdram(uint8_t* rdram) {
     g_rdram.store(rdram);
+    if (rdram == nullptr) {
+        for (int i = 0; i < 1000 && g_rdram_readers.load() > 0; i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
 }
 
 // Output layout, mirrored in GameState.java:
@@ -249,7 +268,8 @@ namespace {
 // images include the file. Single-image frames only. Null if none is found.
 extern "C" JNIEXPORT jintArray JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeSpriteFrames(JNIEnv* env, jclass, jint table, jint file, jint width, jint height) {
-    const uint8_t* rdram = g_rdram.load();
+    RdramRead rdram_read;
+    const uint8_t* rdram = rdram_read.p;
     if (rdram == nullptr) {
         return nullptr;
     }
@@ -289,7 +309,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeSpriteFrames(JNIEnv* env, jclass
 
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeHeldBananas(JNIEnv*, jclass, jint kong, jint level) {
-    const uint8_t* rdram = g_rdram.load();
+    RdramRead rdram_read;
+    const uint8_t* rdram = rdram_read.p;
     if (rdram == nullptr || kong < 0 || kong >= 5 || level < 0 || level >= kLevels) {
         return 0;
     }
@@ -298,7 +319,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeHeldBananas(JNIEnv*, jclass, jin
 
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeTagBarrelKong(JNIEnv*, jclass) {
-    const uint8_t* rdram = g_rdram.load();
+    RdramRead rdram_read;
+    const uint8_t* rdram = rdram_read.p;
     if (rdram == nullptr) {
         return -1;
     }
@@ -332,7 +354,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeTagBarrelKong(JNIEnv*, jclass) {
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeRead(JNIEnv* env, jclass, jintArray out) {
-    const uint8_t* rdram = g_rdram.load();
+    RdramRead rdram_read;
+    const uint8_t* rdram = rdram_read.p;
 
     constexpr jsize kCount = 8 + 5 * 6 + 2 + 5 * kLevelSlots * 2 + 1 + 1;
     if (rdram == nullptr || out == nullptr || env->GetArrayLength(out) < kCount) {
@@ -474,7 +497,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeRead(JNIEnv* env, jclass, jintAr
 // Permanent flags, read-only: out[i] = 1 if flag ids[i] is set in the current file.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeReadFlags(JNIEnv* env, jclass, jintArray ids, jintArray out) {
-    const uint8_t* rdram = g_rdram.load();
+    RdramRead rdram_read;
+    const uint8_t* rdram = rdram_read.p;
     if (rdram == nullptr || ids == nullptr || out == nullptr) {
         return JNI_FALSE;
     }
@@ -564,7 +588,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeKongSwap(JNIEnv*, jclass) {
     if (recomp::mods::is_mod_enabled(kTagAnywhereModId)) {
         bits |= 2;
     }
-    const uint8_t* rdram = g_rdram.load();
+    RdramRead rdram_read;
+    const uint8_t* rdram = rdram_read.p;
     if (rdram != nullptr) {
         const uint32_t player = read_u32(rdram, kPlayerPointer);
         const bool has_player = player >= 0x80000000u && player < 0x80800000u;
@@ -676,7 +701,8 @@ extern "C" void dk64_android_report_frame() {
         dk64_android_perf_hint_add_thread();   // the game's own thread: performance hints,
         dk64_android_set_thread_role(0);       // and the prime core(s) (cpu_layout.cpp)
     }
-    if (const uint8_t* rdram = g_rdram.load(std::memory_order_relaxed)) {
+    RdramRead rdram_read;
+    if (const uint8_t* rdram = rdram_read.p) {
         read_area(rdram);
     }
     watch_frame_rate();
@@ -766,7 +792,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeFontMetrics(JNIEnv* env, jclass,
     constexpr uint32_t kStyle1Map = 0x80754A64;
     constexpr int kStyle = 1, kMapLength = 57, kGlyphs = 96;
     constexpr jsize kCount = 6 + kMapLength + kGlyphs * 4;
-    const uint8_t* rdram = g_rdram.load();
+    RdramRead rdram_read;
+    const uint8_t* rdram = rdram_read.p;
     if (rdram == nullptr || out == nullptr || env->GetArrayLength(out) < kCount) {
         return JNI_FALSE;
     }

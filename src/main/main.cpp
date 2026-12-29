@@ -1131,7 +1131,6 @@ int main(int argc, char** argv) {
     REGISTER_FUNC(recomp_get_bgm_volume);
     REGISTER_FUNC(recomp_get_sfx_volume);
     REGISTER_FUNC(recomp_get_draw_distance);
-    REGISTER_FUNC(recomp_get_smooth_shapes);
     REGISTER_FUNC(recomp_get_story_skip);
     REGISTER_FUNC(recomp_get_camera_type);
     REGISTER_FUNC(recomp_get_lightning_frequency);

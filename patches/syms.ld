@@ -89,4 +89,3 @@ recomp_get_game_feel = 0x8F00017C;
 recomp_set_fp_status = 0x8F000180;
 recomp_report_rainbow_coin = 0x8F000184;
 recomp_get_extra_actions = 0x8F000188;
-recomp_get_smooth_shapes = 0x8F00018C;

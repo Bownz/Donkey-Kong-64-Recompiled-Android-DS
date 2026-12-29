@@ -887,512 +887,6 @@ index 5a331aa..5dc6015 100644
  
                      // After one frame is rendered, we indicate the workload has been processed so the present thread can start presenting frames as soon as it can.
                      if (frame == 0) {
-diff --git a/src/render/rt64_auto_hd.h b/src/render/rt64_auto_hd.h
-new file mode 100644
-index 0000000..4948f94
---- /dev/null
-+++ b/src/render/rt64_auto_hd.h
-@@ -0,0 +1,500 @@
-+//
-+// RT64 Android: Auto-HD textures. Every texture the game loads is decoded on the CPU, cleaned
-+// up (the N64's dithering and 5-bit colour banding smoothed out), upscaled 4x (2x for larger
-+// ones) with sharpening, given mipmaps, and used as a replacement for the original, the same
-+// way a texture pack would be. All on a background thread; textures sharpen as they're ready.
-+// Included by rt64_texture_cache.cpp, after rt64_texture_dump.h (it uses its TMEM decoder).
-+//
-+
-+#pragma once
-+
-+#include <cmath>
-+#include <deque>
-+#include <unordered_map>
-+#include <unordered_set>
-+
-+#if defined(RT64_AUTO_HD_NCNN)
-+// ncnn (Tencent, BSD-3-Clause) runs Real-ESRGAN's models (xinntao, BSD-3-Clause), embedded in
-+// the app by android/cmake (auto_hd_models.S).
-+#include <ncnn/net.h>
-+#include <ncnn/cpu.h>
-+extern "C" {
-+    extern const unsigned char dk64_esr_fast_param[], dk64_esr_fast_bin[];
-+    extern const unsigned char dk64_esr_best_param[], dk64_esr_best_bin[];
-+}
-+#endif
-+
-+namespace RT64 {
-+    namespace AutoHD {
-+        struct Job {
-+            uint64_t hash;
-+            std::vector<uint8_t> tmem;
-+            int width, height;
-+            uint32_t tlut;
-+            LoadTile loadTile;
-+        };
-+
-+        struct State {
-+            std::mutex mutex;
-+            std::condition_variable changed;
-+            std::deque<Job> jobs;
-+            std::unordered_map<uint64_t, Texture *> done[3];   // finished replacements per quality (kept for re-uploads)
-+            std::string cacheDir;                             // HD textures saved here, so each is only made once
-+            std::unordered_set<uint64_t> pending;
-+            std::unordered_set<uint64_t> skipped;
-+            std::unordered_map<uint64_t, uint32_t> signatureCounts; // textures rewritten every frame get many hashes per signature
-+            std::unordered_set<const Texture *> ours;
-+            TextureCache *cache = nullptr;
-+            std::unique_ptr<RenderWorker> worker;
-+            bool started = false;
-+            uint64_t bytes = 0;
-+            uint64_t budget = 320ull << 20;
-+            bool budgetLogged = false;
-+            std::atomic<bool> clearRequested{ false };
-+            std::atomic<bool> rescanRequested{ false };
-+            bool busy = false;
-+            std::condition_variable idle;
-+        };
-+
-+        inline State &state() {
-+            static State *s = new State();   // never destroyed (its thread lives until the process ends)
-+            return *s;
-+        }
-+
-+        // Toon style: textures flattened into clean painted colour after upscaling.
-+        inline std::atomic<int> &toonStyle() {
-+            static std::atomic<int> t{ 0 };
-+            return t;
-+        }
-+
-+        // 0 off, 1 fast, 2 best
-+        inline std::atomic<int> &enabled() {
-+            static std::atomic<int> e{ 0 };
-+            return e;
-+        }
-+
-+        // ---- image processing (float RGBA, wrapping at the edges since most textures tile) ----
-+        struct Img {
-+            int w = 0, h = 0;
-+            std::vector<float> p; // 4 floats per pixel, 0..1
-+            float *at(int x, int y) { x = ((x % w) + w) % w; y = ((y % h) + h) % h; return &p[(size_t(y) * w + x) * 4]; }
-+        };
-+
-+        inline float cubicW(float x) { // Catmull-Rom
-+            x = std::fabs(x);
-+            if (x < 1) return 1.5f * x * x * x - 2.5f * x * x + 1;
-+            if (x < 2) return -0.5f * x * x * x + 2.5f * x * x - 4 * x + 2;
-+            return 0;
-+        }
-+
-+        // Smooths dithering and banding but keeps edges (a small bilateral filter).
-+        inline void denoise(Img &img, float sigmaColor) {
-+            Img out = img; const float inv2s = 1.0f / (2 * sigmaColor * sigmaColor);
-+            for (int y = 0; y < img.h; y++) for (int x = 0; x < img.w; x++) {
-+                float *c = img.at(x, y), acc[3] = { 0, 0, 0 }, wsum = 0;
-+                for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-+                    float *q = img.at(x + dx, y + dy);
-+                    float dr = q[0] - c[0], dg = q[1] - c[1], db = q[2] - c[2];
-+                    float ws = (dx == 0 && dy == 0) ? 1.0f : ((dx == 0 || dy == 0) ? 0.6f : 0.36f);
-+                    float w = ws * std::exp(-(dr * dr + dg * dg + db * db) * inv2s) * (q[3] > 0.01f ? 1.0f : 0.0f);
-+                    acc[0] += q[0] * w; acc[1] += q[1] * w; acc[2] += q[2] * w; wsum += w;
-+                }
-+                if (wsum > 0) { float *o = out.at(x, y); o[0] = acc[0] / wsum; o[1] = acc[1] / wsum; o[2] = acc[2] / wsum; }
-+            }
-+            img = std::move(out);
-+        }
-+
-+        // Fills the colour of see-through texels from their neighbours, so filtering doesn't pull in dark fringes.
-+        inline void bleed(Img &img) {
-+            for (int pass = 0; pass < 4; pass++) {
-+                Img out = img; bool any = false;
-+                for (int y = 0; y < img.h; y++) for (int x = 0; x < img.w; x++) {
-+                    float *c = img.at(x, y); if (c[3] > 0.01f) continue;
-+                    float acc[3] = { 0, 0, 0 }; int n = 0;
-+                    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-+                        float *q = img.at(x + dx, y + dy);
-+                        if (q[3] > 0.01f) { acc[0] += q[0]; acc[1] += q[1]; acc[2] += q[2]; n++; }
-+                    }
-+                    if (n) { float *o = out.at(x, y); o[0] = acc[0] / n; o[1] = acc[1] / n; o[2] = acc[2] / n; o[3] = 0.02f; any = true; }
-+                }
-+                img = std::move(out);
-+                if (!any) break;
-+            }
-+            for (size_t i = 3; i < img.p.size(); i += 4) if (img.p[i] <= 0.02f) img.p[i] = 0;
-+        }
-+
-+        inline Img upscale(Img &src, int s) {
-+            Img out; out.w = src.w * s; out.h = src.h * s; out.p.assign(size_t(out.w) * out.h * 4, 0);
-+            float wts[4][16]; // separable weights for each sub-position (same for x and y)
-+            for (int sub = 0; sub < s && sub < 16; sub++) {
-+                float f = (sub + 0.5f) / s - 0.5f, fl = std::floor(f), t = f - fl;
-+                for (int k = 0; k < 4; k++) wts[k][sub] = cubicW(t - (k - 1));
-+            }
-+            for (int y = 0; y < out.h; y++) {
-+                float fy = (y + 0.5f) / s - 0.5f; int iy = int(std::floor(fy)); int suby = y % s;
-+                for (int x = 0; x < out.w; x++) {
-+                    float fx = (x + 0.5f) / s - 0.5f; int ix = int(std::floor(fx)); int subx = x % s;
-+                    float acc[4] = { 0, 0, 0, 0 };
-+                    for (int ky = 0; ky < 4; ky++) {
-+                        float wy = wts[ky][suby];
-+                        for (int kx = 0; kx < 4; kx++) {
-+                            float w = wy * wts[kx][subx]; float *q = src.at(ix + kx - 1, iy + ky - 1);
-+                            acc[0] += q[0] * w; acc[1] += q[1] * w; acc[2] += q[2] * w; acc[3] += q[3] * w;
-+                        }
-+                    }
-+                    float *o = out.at(x, y);
-+                    for (int c = 0; c < 4; c++) o[c] = std::min(1.0f, std::max(0.0f, acc[c]));
-+                }
-+            }
-+            return out;
-+        }
-+
-+        // Unsharp mask on the colour, plus a touch more colour.
-+        inline void sharpen(Img &img, float amount, float saturation) {
-+            Img blur = img;
-+            for (int pass = 0; pass < 2; pass++) { // 3-tap blur, horizontal then vertical
-+                Img tmp = blur;
-+                for (int y = 0; y < img.h; y++) for (int x = 0; x < img.w; x++) {
-+                    float *a = blur.at(pass == 0 ? x - 1 : x, pass == 0 ? y : y - 1), *b = blur.at(x, y), *c = blur.at(pass == 0 ? x + 1 : x, pass == 0 ? y : y + 1), *o = tmp.at(x, y);
-+                    for (int k = 0; k < 3; k++) o[k] = 0.25f * a[k] + 0.5f * b[k] + 0.25f * c[k];
-+                }
-+                blur = std::move(tmp);
-+            }
-+            for (int y = 0; y < img.h; y++) for (int x = 0; x < img.w; x++) {
-+                float *o = img.at(x, y), *b = blur.at(x, y);
-+                for (int k = 0; k < 3; k++) o[k] = o[k] + amount * (o[k] - b[k]);
-+                float l = 0.299f * o[0] + 0.587f * o[1] + 0.114f * o[2];
-+                for (int k = 0; k < 3; k++) o[k] = std::min(1.0f, std::max(0.0f, l + (o[k] - l) * saturation));
-+            }
-+        }
-+
-+        // Packs an image and its mipmaps (box filter, down to 1x1) as RGBA8 levels.
-+        inline void mipChain(Img &cur0, bool cutout, std::vector<std::vector<uint32_t>> &levels, std::vector<std::pair<int, int>> &sizes) {
-+            levels.clear(); sizes.clear();
-+            Img cur = std::move(cur0);
-+            for (;;) {
-+                std::vector<uint32_t> lv(size_t(cur.w) * cur.h);
-+                for (size_t i = 0; i < lv.size(); i++) {
-+                    uint32_t r = uint32_t(cur.p[i * 4] * 255 + 0.5f), g = uint32_t(cur.p[i * 4 + 1] * 255 + 0.5f), b = uint32_t(cur.p[i * 4 + 2] * 255 + 0.5f), a = uint32_t(cur.p[i * 4 + 3] * 255 + 0.5f);
-+                    lv[i] = r | (g << 8) | (b << 16) | (a << 24);
-+                }
-+                levels.emplace_back(std::move(lv)); sizes.emplace_back(cur.w, cur.h);
-+                if (cur.w == 1 && cur.h == 1) break;
-+                Img nx; nx.w = std::max(1, cur.w / 2); nx.h = std::max(1, cur.h / 2); nx.p.assign(size_t(nx.w) * nx.h * 4, 0);
-+                for (int y = 0; y < nx.h; y++) for (int x = 0; x < nx.w; x++) {
-+                    float *o = nx.at(x, y);
-+                    for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) {
-+                        float *q = cur.at(std::min(cur.w - 1, x * 2 + dx), std::min(cur.h - 1, y * 2 + dy));
-+                        for (int k = 0; k < 4; k++) o[k] += q[k] * 0.25f;
-+                    }
-+                    if (cutout) o[3] = o[3] >= 0.5f ? 1.0f : 0.0f;
-+                }
-+                cur = std::move(nx);
-+            }
-+        }
-+
-+        inline Img fromPacked(const uint32_t *px, int w, int h) {
-+            Img img; img.w = w; img.h = h; img.p.resize(size_t(w) * h * 4);
-+            for (size_t i = 0; i < size_t(w) * h; i++) {
-+                uint32_t c = px[i];
-+                img.p[i * 4] = (c & 0xFF) / 255.0f; img.p[i * 4 + 1] = ((c >> 8) & 0xFF) / 255.0f; img.p[i * 4 + 2] = ((c >> 16) & 0xFF) / 255.0f; img.p[i * 4 + 3] = (c >> 24) / 255.0f;
-+            }
-+            return img;
-+        }
-+
-+#if defined(RT64_AUTO_HD_NCNN)
-+        // Real-ESRGAN, 4x. Wrapped edges (8 texels each side) so tiling textures stay seamless.
-+        inline bool aiUpscale(Img &src, int quality, Img &out) {
-+            static ncnn::Net *nets[3] = { nullptr, nullptr, nullptr };
-+            static bool failed[3] = { false, false, false };
-+            if (failed[quality]) return false;
-+            if (nets[quality] == nullptr) {
-+                ncnn::set_kmp_blocktime(0);
-+                ncnn::Net *net = new ncnn::Net();
-+                net->opt.use_vulkan_compute = false;
-+                net->opt.num_threads = 2;
-+                net->opt.openmp_blocktime = 0;
-+                const bool best = quality >= 2;
-+                if ((net->load_param_mem(reinterpret_cast<const char *>(best ? dk64_esr_best_param : dk64_esr_fast_param)) != 0) ||
-+                    (net->load_model(best ? dk64_esr_best_bin : dk64_esr_fast_bin) <= 0)) {
-+                    fprintf(stderr, "[RT64] Auto-HD: the AI model didn't load, using the plain filter\n");
-+                    delete net; failed[quality] = true; return false;
-+                }
-+                nets[quality] = net;
-+            }
-+            const int pad = 8, W = src.w + pad * 2, H = src.h + pad * 2;
-+            ncnn::Mat in(W, H, 3);
-+            for (int c = 0; c < 3; c++) {
-+                float *d = in.channel(c);
-+                for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) d[y * W + x] = src.at(x - pad, y - pad)[c];
-+            }
-+            ncnn::Mat res;
-+            ncnn::Extractor ex = nets[quality]->create_extractor();
-+            if ((ex.input("data", in) != 0) || (ex.extract("output", res) != 0) || (res.w != W * 4) || (res.h != H * 4) || (res.c != 3)) return false;
-+            out.w = src.w * 4; out.h = src.h * 4; out.p.assign(size_t(out.w) * out.h * 4, 0);
-+            for (int c = 0; c < 3; c++) {
-+                const float *r = res.channel(c);
-+                for (int y = 0; y < out.h; y++) for (int x = 0; x < out.w; x++) {
-+                    float v = r[(y + pad * 4) * res.w + (x + pad * 4)];
-+                    out.at(x, y)[c] = std::min(1.0f, std::max(0.0f, v));
-+                }
-+            }
-+            return true;
-+        }
-+#endif
-+
-+        // Makes the HD image (and its mipmaps, as packed RGBA8 levels) from the original's pixels.
-+        inline void enhance(const std::vector<uint32_t> &pixels, int w, int h, int quality, std::vector<std::vector<uint32_t>> &levels, std::vector<std::pair<int, int>> &sizes) {
-+            Img img; img.w = w; img.h = h; img.p.resize(size_t(w) * h * 4);
-+            bool cutout = true, anyAlpha = false;
-+            for (size_t i = 0; i < pixels.size(); i++) {
-+                uint32_t c = pixels[i];
-+                img.p[i * 4 + 0] = (c & 0xFF) / 255.0f; img.p[i * 4 + 1] = ((c >> 8) & 0xFF) / 255.0f;
-+                img.p[i * 4 + 2] = ((c >> 16) & 0xFF) / 255.0f; img.p[i * 4 + 3] = ((c >> 24) & 0xFF) / 255.0f;
-+                uint32_t a = c >> 24; if (a != 0 && a != 255) cutout = false; if (a != 255) anyAlpha = true;
-+            }
-+            if (anyAlpha) bleed(img);
-+            Img up; bool ai = false;
-+#if defined(RT64_AUTO_HD_NCNN)
-+            denoise(img, 0.06f);
-+            if (aiUpscale(img, quality, up)) {
-+                ai = true;
-+                Img alpha = upscale(img, 4);   // the model only does colour; alpha is resized smoothly
-+                for (size_t i = 3; i < up.p.size(); i += 4) up.p[i] = alpha.p[i];
-+                if (std::max(w, h) > 64) {     // larger textures end up 2x
-+                    Img half; half.w = up.w / 2; half.h = up.h / 2; half.p.assign(size_t(half.w) * half.h * 4, 0);
-+                    for (int y = 0; y < half.h; y++) for (int x = 0; x < half.w; x++) {
-+                        float *o = half.at(x, y);
-+                        for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) { float *q = up.at(x * 2 + dx, y * 2 + dy); for (int k = 0; k < 4; k++) o[k] += q[k] * 0.25f; }
-+                    }
-+                    up = std::move(half);
-+                }
-+                sharpen(up, 0.0f, 1.05f);
-+            }
-+#endif
-+            if (!ai) {
-+                denoise(img, 0.09f);
-+                denoise(img, 0.06f);
-+                up = upscale(img, (std::max(w, h) <= 64) ? 4 : 2);
-+                sharpen(up, 0.55f, 1.08f);
-+            }
-+            if (toonStyle().load()) {
-+                // painted look: wide edge-keeping smoothing (twice at half size, once at full), bolder colour
-+                for (int pass = 0; pass < 3; pass++) denoise(up, pass < 2 ? 0.14f : 0.08f);
-+                sharpen(up, 0.25f, 1.22f);
-+            }
-+            if (cutout && anyAlpha) for (size_t i = 3; i < up.p.size(); i += 4) up.p[i] = up.p[i] >= 0.5f ? 1.0f : 0.0f;
-+            mipChain(up, cutout && anyAlpha, levels, sizes);
-+        }
-+
-+        inline uint32_t alignUp(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
-+
-+        inline Texture *makeTexture(State &s, const std::vector<std::vector<uint32_t>> &levels, const std::vector<std::pair<int, int>> &sizes) {
-+            RenderWorker *worker = s.worker.get();
-+            RenderDevice *device = worker->device;
-+            const RenderFormat format = RenderFormat::R8G8B8A8_UNORM;
-+            uint64_t total = 0; std::vector<uint64_t> offsets; std::vector<uint32_t> pitches;
-+            for (const auto &sz : sizes) {
-+                uint32_t pitch = alignUp(uint32_t(sz.first) * 4, 256);
-+                offsets.push_back(total); pitches.push_back(pitch);
-+                total = alignUp(uint32_t(total + uint64_t(pitch) * sz.second), 512);
-+            }
-+            std::unique_ptr<RenderBuffer> upload = device->createBuffer(RenderBufferDesc::UploadBuffer(total));
-+            uint8_t *dst = reinterpret_cast<uint8_t *>(upload->map());
-+            for (size_t l = 0; l < levels.size(); l++) {
-+                for (int y = 0; y < sizes[l].second; y++) {
-+                    std::memcpy(dst + offsets[l] + uint64_t(pitches[l]) * y, &levels[l][size_t(y) * sizes[l].first], size_t(sizes[l].first) * 4);
-+                }
-+            }
-+            upload->unmap();
-+
-+            Texture *texture = new Texture();
-+            texture->format = format;
-+            texture->width = uint32_t(sizes[0].first);
-+            texture->height = uint32_t(sizes[0].second);
-+            texture->mipmaps = uint32_t(levels.size());
-+            texture->memorySize = total;
-+            texture->texture = device->createTexture(RenderTextureDesc::Texture2D(texture->width, texture->height, texture->mipmaps, format));
-+            worker->commandList->begin();
-+            worker->commandList->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(texture->texture.get(), RenderTextureLayout::COPY_DEST));
-+            for (size_t l = 0; l < levels.size(); l++) {
-+                worker->commandList->copyTextureRegion(RenderTextureCopyLocation::Subresource(texture->texture.get(), uint32_t(l)),
-+                    RenderTextureCopyLocation::PlacedFootprint(upload.get(), format, uint32_t(sizes[l].first), uint32_t(sizes[l].second), 1, pitches[l] / 4, offsets[l]));
-+            }
-+            worker->commandList->end();
-+            worker->execute();
-+            worker->wait();
-+            return texture;
-+        }
-+
-+        inline void threadLoop();
-+
-+        // From TextureCache::queueGPUUploadTMEM, for each texture the game loads. Returns an HD
-+        // texture made earlier for this hash (to use right away), or queues one to be made.
-+        inline Texture *offer(TextureCache *cache, uint64_t hash, const uint8_t *bytes, int bytesCount, int width, int height, uint32_t tlut, const LoadTile &loadTile) {
-+            const int quality = enabled().load(std::memory_order_relaxed);
-+            if ((quality <= 0) || (bytes == nullptr)) return nullptr;
-+            if ((width < 16) || (height < 16) || (width > 128) || (height > 128) || (width * height < 256)) return nullptr;
-+            State &s = state();
-+            std::unique_lock lock(s.mutex);
-+            if (s.cache != cache) {
-+                // A new renderer: the textures made for the old one can't be used with it.
-+                for (auto &d : s.done) d.clear();
-+                s.pending.clear(); s.ours.clear(); s.jobs.clear(); s.bytes = 0;
-+                s.worker.reset();
-+                s.cache = cache;
-+            }
-+            auto it = s.done[quality].find(hash);
-+            if (it != s.done[quality].end()) return it->second;
-+            if (s.pending.count(hash) || s.skipped.count(hash)) return nullptr;
-+            if (s.pending.size() > 2048) return nullptr;
-+            if (s.bytes >= s.budget) {
-+                if (!s.budgetLogged) { s.budgetLogged = true; fprintf(stderr, "[RT64] Auto-HD: memory budget reached, further textures stay as they are\n"); }
-+                return nullptr;
-+            }
-+            const uint64_t sig = (uint64_t(width) << 48) | (uint64_t(height) << 32) | (uint64_t(loadTile.fmt) << 24) | (uint64_t(loadTile.siz) << 16) | uint64_t(loadTile.tmem) | (uint64_t(tlut) << 60);
-+            if (++s.signatureCounts[sig] > 96) { s.skipped.insert(hash); return nullptr; }   // changes all the time: not worth it
-+            Job job;
-+            job.hash = hash;
-+            job.tmem.assign(TextureDump::TmemBytes, 0);
-+            std::memcpy(job.tmem.data(), bytes, std::min<size_t>(TextureDump::TmemBytes, size_t(bytesCount)));
-+            job.width = width; job.height = height; job.tlut = tlut; job.loadTile = loadTile;
-+            s.pending.insert(hash);
-+            s.jobs.emplace_back(std::move(job));
-+            if (!s.started) {
-+                s.started = true;
-+                std::thread(threadLoop).detach();
-+            }
-+            s.changed.notify_all();
-+            return nullptr;
-+        }
-+
-+        inline void threadLoop() {
-+            Thread::setCurrentThreadName("RT64 Auto-HD");
-+            Thread::setCurrentThreadPriority(Thread::Priority::Low);
-+            State &s = state();
-+            std::vector<uint32_t> pixels;
-+            std::vector<std::vector<uint32_t>> levels;
-+            std::vector<std::pair<int, int>> sizes;
-+            for (;;) {
-+                Job job; TextureCache *cache;
-+                {
-+                    std::unique_lock lock(s.mutex);
-+                    s.changed.wait(lock, [&]() { return !s.jobs.empty(); });
-+                    job = std::move(s.jobs.front()); s.jobs.pop_front();
-+                    cache = s.cache;
-+                    if (cache == nullptr || enabled().load() <= 0) { s.pending.erase(job.hash); continue; }
-+                    if (!s.worker) s.worker = std::make_unique<RenderWorker>(cache->directWorker->device, "RT64 Auto-HD Worker", RenderCommandListType::COPY);
-+                    s.busy = true;
-+                }
-+                const int quality = enabled().load();
-+                std::string cacheFile;
-+                {
-+                    std::unique_lock lock(s.mutex);
-+                    if (!s.cacheDir.empty()) cacheFile = s.cacheDir + "/" + ReplacementDatabase::hashToString(job.hash) + (quality >= 2 ? "-b" : "-f") + (toonStyle().load() ? "t" : "") + ".png";
-+                }
-+                bool loaded = false;
-+                if (!cacheFile.empty()) {
-+                    int cw = 0, ch = 0;
-+                    stbi_uc *data = stbi_load(cacheFile.c_str(), &cw, &ch, nullptr, 4);
-+                    if (data != nullptr) {
-+                        Img img = fromPacked(reinterpret_cast<const uint32_t *>(data), cw, ch);
-+                        stbi_image_free(data);
-+                        bool cut = true, anyA = false;
-+                        for (size_t i = 3; i < img.p.size(); i += 4) { float a = img.p[i]; if (a > 0.001f && a < 0.999f) cut = false; if (a < 0.999f) anyA = true; }
-+                        mipChain(img, cut && anyA, levels, sizes);
-+                        loaded = true;
-+                    }
-+                }
-+                if (!loaded) {
-+                    const uint32_t address = uint32_t(job.loadTile.tmem) << 3, stride = uint32_t(job.loadTile.line) << 3;
-+                    pixels.resize(size_t(job.width) * job.height);
-+                    for (int y = 0; y < job.height; y++) for (int x = 0; x < job.width; x++) {
-+                        pixels[size_t(y) * job.width + x] = TextureDump::sample(job.tmem.data(), x, y, job.loadTile.siz, job.loadTile.fmt, address, stride, job.tlut, job.loadTile.palette);
-+                    }
-+                    enhance(pixels, job.width, job.height, quality, levels, sizes);
-+                    if (!cacheFile.empty()) {
-+                        size_t pngSize = 0;
-+                        void *png = tdefl_write_image_to_png_file_in_memory_ex(levels[0].data(), sizes[0].first, sizes[0].second, 4, &pngSize, 3, MZ_FALSE);
-+                        if (png != nullptr) {
-+                            std::ofstream out(cacheFile, std::ios::binary | std::ios::trunc);
-+                            out.write(reinterpret_cast<const char *>(png), std::streamsize(pngSize));
-+                            mz_free(png);
-+                        }
-+                    }
-+                }
-+                Texture *texture = makeTexture(s, levels, sizes);
-+                {
-+                    std::unique_lock lock(s.mutex);
-+                    s.busy = false;
-+                    s.pending.erase(job.hash);
-+                    if ((s.cache != cache) || (quality != enabled().load())) { if (s.cache != cache) delete texture; else { s.ours.insert(texture); } s.idle.notify_all(); continue; }
-+                    s.done[quality][job.hash] = texture; s.ours.insert(texture); s.bytes += texture->memorySize;
-+                    static uint32_t made = 0;
-+                    if ((++made == 1) || (made % 25 == 0)) fprintf(stderr, "[RT64] HD Textures: %u made (%s), %u waiting, %u MB\n", made, loaded ? "from the saved copy" : "upscaled", uint32_t(s.jobs.size()), uint32_t(s.bytes >> 20));
-+                    s.idle.notify_all();
-+                }
-+                {
-+                    std::unique_lock queueLock(cache->uploadQueueMutex);
-+                    cache->autoHDResults.emplace_back(job.hash, texture);
-+                }
-+                cache->uploadQueueChanged.notify_all();
-+            }
-+        }
-+
-+        inline bool isOurs(const Texture *texture) {
-+            State &s = state();
-+            std::unique_lock lock(s.mutex);
-+            return s.ours.count(texture) > 0;
-+        }
-+
-+        // The renderer is going away: drop everything made for it (before its device goes).
-+        inline void detach(TextureCache *cache) {
-+            State &s = state();
-+            std::unique_lock lock(s.mutex);
-+            if (s.cache != cache) return;
-+            s.cache = nullptr;
-+            s.idle.wait(lock, [&]() { return !s.busy; });
-+            for (auto &d : s.done) { for (auto &it : d) delete it.second; d.clear(); }
-+            s.ours.clear(); s.pending.clear(); s.jobs.clear(); s.bytes = 0;
-+            s.worker.reset();
-+        }
-+    };
-+};
-+
-+// On/off from the app. Turning it off puts the original textures back (on the next upload pass).
-+// level: 0 off, 1 fast, 2 best. cacheDir: where finished HD textures are kept (may be null).
-+extern "C" void rt64_set_auto_hd(int level, const char *cacheDir, int toon) {
-+    // Called every frame by the game (and on changes); only does something when a value changes.
-+    {
-+        RT64::AutoHD::State &s = RT64::AutoHD::state();
-+        std::unique_lock lock(s.mutex);
-+        const std::string dir = (cacheDir != nullptr) ? cacheDir : "";
-+        if (dir != s.cacheDir) {
-+            s.cacheDir = dir;
-+            if (!s.cacheDir.empty()) { std::error_code ec; std::filesystem::create_directories(s.cacheDir, ec); }
-+        }
-+    }
-+    int key = level | (toon ? 4 : 0);
-+    static std::atomic<int> lastKey{ 0 };
-+    const int oldKey = lastKey.exchange(key);
-+    if (oldKey == key) return;
-+    {
-+        RT64::AutoHD::State &s = RT64::AutoHD::state();
-+        std::unique_lock lock(s.mutex);
-+        s.jobs.clear(); s.pending.clear();
-+        if ((oldKey & 4) != (key & 4)) { for (auto &d : s.done) d.clear(); }   // made in the other style: make again (old ones stay alive, still in use)
-+    }
-+    RT64::AutoHD::toonStyle() = toon ? 1 : 0;
-+    const int was = RT64::AutoHD::enabled().exchange(level);
-+    fprintf(stderr, "[RT64] HD Textures: %s%s (was %d), saved to %s\n", level == 0 ? "off" : (level == 1 ? "fast" : "best"), toon ? ", toon" : "", was, (cacheDir != nullptr) ? cacheDir : "(nowhere)");
-+#if defined(RT64_AUTO_HD_NCNN)
-+    fprintf(stderr, "[RT64] HD Textures: AI upscaler built in\n");
-+#else
-+    fprintf(stderr, "[RT64] HD Textures: no AI upscaler in this build, using the filter\n");
-+#endif
-+    if (was > 0) RT64::AutoHD::state().clearRequested = true;
-+    if (level > 0) RT64::AutoHD::state().rescanRequested = true;   // do the textures already loaded too
-+    RT64::TextureCache *cache = RT64::AutoHD::state().cache;
-+    if (cache != nullptr) cache->uploadQueueChanged.notify_all();
-+}
 diff --git a/src/render/rt64_descriptor_sets.h b/src/render/rt64_descriptor_sets.h
 index 69a82ac..3f7dd70 100644
 --- a/src/render/rt64_descriptor_sets.h
@@ -2019,15 +1513,14 @@ index d1c5273..0f14d91 100644
              pipelineDesc.renderTargetCount = 1;
              pipelineDesc.pipelineLayout = videoInterfaceNearest.pipelineLayout.get();
 diff --git a/src/render/rt64_texture_cache.cpp b/src/render/rt64_texture_cache.cpp
-index 0848f3e..79b309e 100644
+index 0848f3e..815215e 100644
 --- a/src/render/rt64_texture_cache.cpp
 +++ b/src/render/rt64_texture_cache.cpp
-@@ -19,9 +19,15 @@
+@@ -19,9 +19,14 @@
  #include "hle/rt64_workload_queue.h"
  
  #include "rt64_texture_cache.h"
 +#include "rt64_texture_dump.h"
-+#include "rt64_auto_hd.h"
  
  #define ONLY_USE_LOW_MIP_CACHE 0
  
@@ -2038,7 +1531,7 @@ index 0848f3e..79b309e 100644
  namespace RT64 {
      // ReplacementMap
      
-@@ -337,7 +343,18 @@ namespace RT64 {
+@@ -337,7 +342,18 @@ namespace RT64 {
              const uint64_t MinimumMaxAge = WORKLOAD_QUEUE_SIZE * 2;
              const uint64_t MaximumMaxAge = WORKLOAD_QUEUE_SIZE * 32;
              const uint64_t age = submissionFrame - it->second;
@@ -2057,15 +1550,7 @@ index 0848f3e..79b309e 100644
  
              // Evict all entries that are present in the access list and are older than the frame by the specified margin.
              if (age >= maxAge) {
-@@ -490,6 +507,7 @@ namespace RT64 {
-     }
- 
-     TextureCache::~TextureCache() {
-+        AutoHD::detach(this);
-         waitForAllStreamThreads(true);
-         streamThreads.clear();
- 
-@@ -967,6 +985,14 @@ namespace RT64 {
+@@ -967,6 +983,14 @@ namespace RT64 {
  
      void TextureCache::uploadThreadLoop() {
          Thread::setCurrentThreadName("RT64 Texture");
@@ -2080,78 +1565,7 @@ index 0848f3e..79b309e 100644
  
          uploadThreadRunning = true;
  
-@@ -980,6 +1006,8 @@ namespace RT64 {
-         std::vector<RenderTextureBarrier> beforeDecodeBarriers;
-         std::vector<RenderTextureBarrier> afterDecodeBarriers;
-         std::vector<uint8_t> replacementBytes;
-+        std::vector<std::pair<uint64_t, Texture *>> autoHDCopy;
-+        std::unordered_set<const Texture *> autoHDTransitioned;
- 
-         while (uploadThreadRunning) {
-             resolvedPathQueueCopy.clear();
-@@ -992,7 +1020,7 @@ namespace RT64 {
-             {
-                 std::unique_lock queueLock(uploadQueueMutex);
-                 uploadQueueChanged.wait(queueLock, [this]() {
--                    return !uploadThreadRunning || !uploadQueue.empty() || !resolvedPathQueue.empty() || !streamResultQueue.empty();
-+                    return !uploadThreadRunning || !uploadQueue.empty() || !resolvedPathQueue.empty() || !streamResultQueue.empty() || !autoHDResults.empty() || AutoHD::state().clearRequested.load() || AutoHD::state().rescanRequested.load();
-                 });
- 
-                 if (!uploadQueue.empty()) {
-@@ -1008,6 +1036,43 @@ namespace RT64 {
-                     streamResultQueueCopy.insert(streamResultQueueCopy.end(), streamResultQueue.begin(), streamResultQueue.end());
-                     streamResultQueue.clear();
-                 }
-+
-+                autoHDCopy.clear();
-+                autoHDCopy.swap(autoHDResults);
-+            }
-+
-+            // Auto-HD switched off: put the original textures back.
-+            if (AutoHD::state().clearRequested.exchange(false)) {
-+                std::unique_lock lock(textureMapMutex);
-+                for (size_t i = 0; i < textureMap.textureReplacements.size(); i++) {
-+                    if ((textureMap.textureReplacements[i] != nullptr) && AutoHD::isOurs(textureMap.textureReplacements[i])) {
-+                        textureMap.textureReplacements[i] = nullptr;
-+                        textureMap.textureScales[i] = { 1.0f, 1.0f };
-+                        textureMap.versions[i]++;
-+                    }
-+                }
-+                textureMap.globalVersion++;
-+            }
-+
-+            // Auto-HD switched on: offer the textures already loaded (ones made before are used right away).
-+            if (AutoHD::state().rescanRequested.exchange(false)) {
-+                std::vector<std::pair<uint64_t, Texture *>> ready;
-+                {
-+                    std::unique_lock lock(textureMapMutex);
-+                    for (size_t i = 0; i < textureMap.textures.size(); i++) {
-+                        const Texture *t = textureMap.textures[i];
-+                        if ((t == nullptr) || !t->decodeTMEM || t->bytesTMEM.empty()) continue;
-+                        Texture *hd = AutoHD::offer(this, textureMap.hashes[i], t->bytesTMEM.data(), int(t->bytesTMEM.size()), int(t->width), int(t->height), t->tlut, t->loadTile);
-+                        if (hd != nullptr) ready.emplace_back(textureMap.hashes[i], hd);
-+                    }
-+                }
-+                autoHDCopy.insert(autoHDCopy.end(), ready.begin(), ready.end());
-+            }
-+
-+            for (const auto &result : autoHDCopy) {
-+                if (autoHDTransitioned.insert(result.second).second) {
-+                    afterDecodeBarriers.emplace_back(result.second->texture.get(), RenderTextureLayout::SHADER_READ);
-+                }
-             }
-             
-             if (!streamResultQueueCopy.empty()) {
-@@ -1039,7 +1104,7 @@ namespace RT64 {
-                 }
-             }
- 
--            if (!queueCopy.empty() || !resolvedPathQueueCopy.empty() || !afterDecodeBarriers.empty()) {
-+            if (!queueCopy.empty() || !resolvedPathQueueCopy.empty() || !afterDecodeBarriers.empty() || !autoHDCopy.empty()) {
-                 // Create new upload buffers and descriptor heaps to fill out the required size.
-                 const size_t queueSize = queueCopy.size();
-                 const uint64_t TMEMSize = 0x1000;
-@@ -1070,8 +1135,17 @@ namespace RT64 {
+@@ -1070,8 +1094,17 @@ namespace RT64 {
                      newTexture->format = RenderFormat::R8_UINT;
                      newTexture->width = upload.width;
                      newTexture->height = upload.height;
@@ -2171,7 +1585,7 @@ index 0848f3e..79b309e 100644
                      newTexture->bytesTMEM = upload.bytesTMEM;
                      newTexture->loadTile = upload.loadTile;
                      newTexture->tlut = upload.tlut;
-@@ -1105,8 +1179,14 @@ namespace RT64 {
+@@ -1105,8 +1138,14 @@ namespace RT64 {
                          static uint32_t TextureGlobalCounter = 0;
                          TextureDecodeDescriptorSet *descSet = descriptorSets[i].get();
                          dstTexture->format = RenderFormat::R8G8B8A8_UNORM;
@@ -2188,24 +1602,7 @@ index 0848f3e..79b309e 100644
                          descSet->setTexture(descSet->TMEM, dstTexture->tmem.get(), RenderTextureLayout::SHADER_READ);
                          descSet->setTexture(descSet->RGBA32, dstTexture->texture.get(), RenderTextureLayout::GENERAL);
                          beforeDecodeBarriers.emplace_back(dstTexture->texture.get(), RenderTextureLayout::GENERAL);
-@@ -1242,6 +1322,16 @@ namespace RT64 {
-                         textureMap.replace(addition.hash, addition.texture, addition.shift == ReplacementShift::Half, addition.referenceCounted);
-                     }
- 
-+                    // Auto-HD: only where a texture pack hasn't already replaced the texture.
-+                    for (const auto &result : autoHDCopy) {
-+                        auto hit = textureMap.hashMap.find(result.first);
-+                        if ((hit != textureMap.hashMap.end()) && (textureMap.textureReplacements[hit->second] == nullptr || AutoHD::isOurs(textureMap.textureReplacements[hit->second])) && (AutoHD::enabled().load() > 0)) {
-+                            textureMap.replace(result.first, result.second, false, false);
-+                            static uint32_t applied = 0;
-+                            if ((++applied == 1) || (applied % 100 == 0)) fprintf(stderr, "[RT64] HD Textures: %u in use\n", applied);
-+                        }
-+                    }
-+
-                     textureMap.replacementMap.evict(textureMap.evictedTextures);
-                 }
- 
-@@ -1270,10 +1360,17 @@ namespace RT64 {
+@@ -1270,6 +1309,9 @@ namespace RT64 {
          newUpload.loadTile = loadTile;
          newUpload.bytesTMEM = (bytes != nullptr) ? std::vector<uint8_t>(bytes, bytes + bytesCount) : std::vector<uint8_t>();
          newUpload.decodeTMEM = decodeTMEM;
@@ -2213,17 +1610,9 @@ index 0848f3e..79b309e 100644
 +            TextureDump::offer(hash, bytes, bytesCount, width, height, tlut, loadTile);   // (off unless a dump folder is set)
 +        }
  
-+        Texture *autoHD = decodeTMEM ? AutoHD::offer(this, hash, bytes, bytesCount, width, height, tlut, loadTile) : nullptr;
          {
              std::unique_lock queueLock(uploadQueueMutex);
-             uploadQueue.emplace_back(newUpload);
-+            if (autoHD != nullptr) {
-+                autoHDResults.emplace_back(hash, autoHD);
-+            }
-         }
- 
-         uploadQueueChanged.notify_all();
-@@ -1718,6 +1815,54 @@ namespace RT64 {
+@@ -1718,6 +1760,54 @@ namespace RT64 {
          return textureMap.evict(submissionFrame, evictedHashes);
      }
  
@@ -2278,7 +1667,7 @@ index 0848f3e..79b309e 100644
      void TextureCache::incrementLock() {
          std::unique_lock lock(textureMapMutex);
          lockCounter++;
-@@ -1730,6 +1875,9 @@ namespace RT64 {
+@@ -1730,6 +1820,9 @@ namespace RT64 {
          if (lockCounter == 0) {
              // Delete evicted textures from texture map.
              for (Texture *texture : textureMap.evictedTextures) {
@@ -2289,18 +1678,10 @@ index 0848f3e..79b309e 100644
              }
  
 diff --git a/src/render/rt64_texture_cache.h b/src/render/rt64_texture_cache.h
-index 9131697..6b8f9f1 100644
+index 9131697..d215c02 100644
 --- a/src/render/rt64_texture_cache.h
 +++ b/src/render/rt64_texture_cache.h
-@@ -202,6 +202,7 @@ namespace RT64 {
-         std::vector<TextureUpload> uploadQueue;
-         std::vector<ReplacementResolvedPath> resolvedPathQueue;
-         std::vector<StreamResult> streamResultQueue;
-+        std::vector<std::pair<uint64_t, Texture *>> autoHDResults; // Android: Auto-HD replacements ready to use (rt64_auto_hd.h)
-         std::vector<std::unique_ptr<RenderBuffer>> tmemUploadResources;
-         std::vector<std::unique_ptr<RenderBuffer>> replacementUploadResources;
-         std::vector<std::unique_ptr<TextureDecodeDescriptorSet>> descriptorSets;
-@@ -228,6 +229,18 @@ namespace RT64 {
+@@ -228,6 +228,18 @@ namespace RT64 {
          std::unique_ptr<RenderPool> uploadResourcePool;
          std::mutex uploadResourcePoolMutex;
          uint32_t lockCounter;
@@ -2620,38 +2001,6 @@ index 0000000..0dd800a
 +    }
 +    RT64::TextureDump::enabled().store(!s.dir.empty(), std::memory_order_relaxed);
 +}
-diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
-index b4ff4e9..b424184 100644
---- a/src/render/rt64_vi_renderer.cpp
-+++ b/src/render/rt64_vi_renderer.cpp
-@@ -7,6 +7,19 @@
- #include "shared/rt64_hlsl.h"
- #include "shared/rt64_video_interface.h"
- 
-+#include <atomic>
-+#include <cstdio>
-+
-+// Android: Colour Grade setting (Settings > Video), read every frame.
-+static std::atomic<int> &colorGradeLevel() {
-+    static std::atomic<int> level{ 0 };
-+    return level;
-+}
-+
-+extern "C" void rt64_set_color_grade(int level) {
-+    if (colorGradeLevel().exchange(level) != level) fprintf(stderr, "[RT64] Graphics style: %s\n", level == 2 ? "toon" : (level == 1 ? "remaster" : "original"));
-+}
-+
- namespace RT64 {
-     // VIRenderer
- 
-@@ -77,6 +90,7 @@ namespace RT64 {
-         pushConstants.videoResolution = computeHDSize(hlslpp::float2(p.vi->fbSize()), p.resolutionScale, p.downsamplingScale);
-         pushConstants.textureResolution = { float(p.textureWidth), float(p.textureHeight) };
-         pushConstants.gamma = p.vi->gamma();
-+        pushConstants.grade = float(colorGradeLevel().load(std::memory_order_relaxed));
- 
-         p.commandList->setPipeline(shader->pipeline.get());
-         p.commandList->setGraphicsPipelineLayout(shader->pipelineLayout.get());
 diff --git a/src/shaders/FbCommon.hlsli b/src/shaders/FbCommon.hlsli
 index 973ee67..51aea3b 100644
 --- a/src/shaders/FbCommon.hlsli
@@ -2670,121 +2019,3 @@ index 973ee67..51aea3b 100644
  }
  
  // This endian swapping function generates a DXC-LLVM code generation bug when optimizations are enabled. All files that include this 
-diff --git a/src/shaders/VideoInterfacePS.hlsl b/src/shaders/VideoInterfacePS.hlsl
-index 3f33475..081801e 100644
---- a/src/shaders/VideoInterfacePS.hlsl
-+++ b/src/shaders/VideoInterfacePS.hlsl
-@@ -32,10 +32,98 @@ float4 PixelAntialiasing(float2 uv) {
-     return SampleInput(uvTexspace / gConstants.textureResolution);
- }
- 
-+// Android: a "remastered" grade on the final picture: a soft glow around bright areas, a gentle
-+// S-curve and a little more colour, and a light vignette. Off when grade is 0.
-+float3 Grade(float2 texUV, float3 color) {
-+    const float g = min(gConstants.grade, 1.0f);
-+    const float2 lowerRight = gConstants.videoResolution / gConstants.textureResolution;
-+    const float2 screenUV = texUV / lowerRight;
-+    const float2 texel = 1.0f / gConstants.textureResolution;
-+    const float radius = gConstants.videoResolution.y * 0.0075f;
-+
-+    // Glow: bright parts of the picture around this pixel, on two rings.
-+    float3 glow = float3(0.0f, 0.0f, 0.0f);
-+    [unroll]
-+    for (int i = 0; i < 12; i++) {
-+        const float a = (float(i) + ((i & 1) ? 0.5f : 0.0f)) * (6.2831853f / 12.0f);
-+        const float r = (i & 1) ? (radius * 2.2f) : radius;
-+        const float3 s = SampleInput(texUV + float2(cos(a), sin(a)) * r * texel).rgb;
-+        const float l = dot(s, float3(0.299f, 0.587f, 0.114f));
-+        glow += s * saturate((l - 0.62f) / 0.38f);
-+    }
-+    color += glow * (0.30f / 12.0f) * g * 2.0f;
-+
-+    // Contrast (smooth S-curve) and colour.
-+    color = saturate(color);
-+    color = lerp(color, color * color * (3.0f - 2.0f * color), 0.28f * g);
-+    const float luma = dot(color, float3(0.299f, 0.587f, 0.114f));
-+    color = saturate(luma + (color - luma) * (1.0f + 0.16f * g));
-+
-+    // Vignette.
-+    const float d = length((screenUV - 0.5f) * float2(1.0f, 0.85f));
-+    color *= 1.0f - 0.16f * g * smoothstep(0.38f, 0.78f, d);
-+    return color;
-+}
-+
-+// Android: toon style (grade 2): ink outlines where the picture changes sharply, lighting in
-+// soft-edged bands, bold colour and a glow. Works on the finished picture, so on everything.
-+float Luma(float3 c) { return dot(c, float3(0.299f, 0.587f, 0.114f)); }
-+
-+float3 PaintPass(float2 texUV, float3 c, float2 step) {
-+    // 3x3 edge-keeping average: flattens texture detail into areas of colour, keeps shapes
-+    float3 acc = float3(0, 0, 0); float ws = 0;
-+    [unroll] for (int dy = -1; dy <= 1; dy++) {
-+        [unroll] for (int dx = -1; dx <= 1; dx++) {
-+            float3 q = SampleInput(texUV + float2(dx, dy) * step).rgb;
-+            float3 d = q - c;
-+            float w = exp(-dot(d, d) * 50.0f);
-+            acc += q * w; ws += w;
-+        }
-+    }
-+    return acc / ws;
-+}
-+
-+float3 Toon(float2 texUV, float3 color) {
-+    const float2 texel = 1.0f / gConstants.textureResolution;
-+    const float2 o = texel * max(1.0f, gConstants.textureResolution.y / 540.0f);
-+    // Painted colour (two widths).
-+    float3 c = PaintPass(texUV, color, o);
-+    c = lerp(c, PaintPass(texUV, c, o * 2.0f), 0.6f);
-+    // Ink: edges of shapes (a wide Sobel with a high threshold skips texture detail).
-+    const float2 e = o * 1.5f;
-+    float l00 = Luma(SampleInput(texUV + float2(-e.x, -e.y)).rgb), l10 = Luma(SampleInput(texUV + float2(0, -e.y)).rgb), l20 = Luma(SampleInput(texUV + float2(e.x, -e.y)).rgb);
-+    float l01 = Luma(SampleInput(texUV + float2(-e.x, 0)).rgb), l21 = Luma(SampleInput(texUV + float2(e.x, 0)).rgb);
-+    float l02 = Luma(SampleInput(texUV + float2(-e.x, e.y)).rgb), l12 = Luma(SampleInput(texUV + float2(0, e.y)).rgb), l22 = Luma(SampleInput(texUV + float2(e.x, e.y)).rgb);
-+    float gx = (l20 + 2.0f * l21 + l22) - (l00 + 2.0f * l01 + l02);
-+    float gy = (l02 + 2.0f * l12 + l22) - (l00 + 2.0f * l10 + l20);
-+    float edge = sqrt(gx * gx + gy * gy);
-+    // Lighting in three soft-edged bands, a little brighter overall.
-+    float l = max(Luma(c), 1e-4f);
-+    float f = l * 3.0f + 0.5f;
-+    float lq = clamp((floor(f) - 0.5f + smoothstep(0.4f, 0.6f, frac(f))) / 3.0f, 0.08f, 1.0f);
-+    lq = pow(lerp(l, lq, 0.55f), 0.85f);
-+    c *= lq / l;
-+    // Bold colour (less in the shadows, so they don't go muddy).
-+    float lum = Luma(c);
-+    c = saturate(lum + (c - lum) * (1.0f + 0.45f * smoothstep(0.1f, 0.5f, lum)));
-+    // Ink outlines.
-+    c *= 1.0f - 0.8f * smoothstep(0.45f, 0.8f, edge);
-+    return c;
-+}
-+
- float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
- #ifdef PIXEL_ANTIALIASING
--    return PixelAntialiasing(uv);
-+    float4 result = PixelAntialiasing(uv);
- #else
--    return SampleInput((uv / gConstants.textureResolution) * gConstants.videoResolution);
-+    float4 result = SampleInput((uv / gConstants.textureResolution) * gConstants.videoResolution);
- #endif
-+    const float2 texUV = (uv / gConstants.textureResolution) * gConstants.videoResolution;
-+    if (gConstants.grade > 1.5f) {
-+        result.rgb = Toon(texUV, result.rgb);
-+        result.rgb = Grade(texUV, result.rgb) ;
-+    }
-+    else if (gConstants.grade > 0.0f) {
-+        result.rgb = Grade(texUV, result.rgb);
-+    }
-+    return result;
- }
-\ No newline at end of file
-diff --git a/src/shared/rt64_video_interface.h b/src/shared/rt64_video_interface.h
-index b51cf09..cbf9ec6 100644
---- a/src/shared/rt64_video_interface.h
-+++ b/src/shared/rt64_video_interface.h
-@@ -13,6 +13,7 @@ namespace interop {
-         float2 videoResolution;
-         float2 textureResolution;
-         float gamma;
-+        float grade;   // Android: colour and lighting grade strength (0 = original picture)
-     };
- #ifdef HLSL_CPU
- };

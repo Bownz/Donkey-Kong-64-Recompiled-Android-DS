@@ -3607,7 +3607,7 @@ index 42c74e7..01279d8 100644
              set_attribute("type", "password");
          }
 diff --git a/recompui/src/renderer/rt64_render_context.cpp b/recompui/src/renderer/rt64_render_context.cpp
-index a7954c7..dec1073 100644
+index a7954c7..cd239c9 100644
 --- a/recompui/src/renderer/rt64_render_context.cpp
 +++ b/recompui/src/renderer/rt64_render_context.cpp
 @@ -3,6 +3,40 @@
@@ -3675,6 +3675,20 @@ index a7954c7..dec1073 100644
      appCore.window = window_handle;
  #elif defined(__APPLE__)
      appCore.window.window = window_handle.window;
+@@ -361,6 +410,13 @@ void renderer::RT64Context::update_screen() {
+ }
+ 
+ void renderer::RT64Context::shutdown() {
++#if defined(__ANDROID__)
++    // The game is ending and its RDRAM goes soon after: the second screen stops reading it
++    // (waiting for a read in progress to finish).
++    if (dk64_android_set_rdram != nullptr) {
++        dk64_android_set_rdram(nullptr);
++    }
++#endif
+     if (app != nullptr) {
+         app->end();
+     }
 diff --git a/recompui/src/renderer/ui_renderer.cpp b/recompui/src/renderer/ui_renderer.cpp
 index 556df18..30cbf36 100644
 --- a/recompui/src/renderer/ui_renderer.cpp

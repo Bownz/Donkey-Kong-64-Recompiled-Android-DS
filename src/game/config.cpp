@@ -370,10 +370,7 @@ extern "C" void dk64_android_edit_touch_layout();
 extern "C" void dk64_android_share_log();
 extern "C" void dk64_android_set_landscape_lock(int locked);
 extern "C" void dk64_android_set_update_check(int on);
-extern "C" void rt64_set_texture_dump_dir(const char *dir);
-extern "C" void rt64_set_auto_hd(int level, const char *cacheDir, int toon);
-extern "C" int dk64_get_smooth_shapes();
-extern "C" void rt64_set_color_grade(int level);   // lib/rt64 (rt64_vi_renderer.cpp)   // lib/rt64 (rt64_auto_hd.h)
+extern "C" void rt64_set_texture_dump_dir(const char *dir);   // lib/rt64 (rt64_texture_dump.h)
 extern "C" int dk64_android_control_preset();
 
 // Combined options (see add_dual_screen_options): an option made of a few others.
@@ -993,84 +990,6 @@ static void add_graphics_options(recomp::config::Config &config) {
             }
         });
 
-    // Android: Smooth Shapes (experimental). When an area loads, its level geometry is rounded off
-    // and split into more triangles (patches/smooth_shapes.c); the change shows from the next area.
-    static const std::string smooth_shapes_option = "android_smooth_shapes";
-    static EnumOptionVector smooth_shapes_options = {
-        {0u, "Off", "Off"},
-        {1u, "On", "On"},
-        {2u, "High", "High"},
-    };
-    config.add_enum_option(
-        smooth_shapes_option,
-        "Smooth Shapes (Experimental)",
-        "Rounds off the blocky shapes of rocks, hills and other scenery by curving them and splitting them into more triangles. "
-        "Sharp corners and flat floors are left as they are. <recomp-color primary>High</recomp-color> is rounder but heavier on the phone. "
-        "Experimental: you may see the odd bump or gap.",
-        smooth_shapes_options,
-        0u
-    );
-
-    // Android: Graphics Style. Remaster: a grade on the final picture (glow, contrast, colour,
-    // vignette, deeper skies). Toon: a Wind Waker-like cel look (ink outlines, banded lighting,
-    // bold colour, a bright sky, and painted HD textures when HD Textures is on). RT64's video
-    // interface shader (VideoInterfacePS.hlsl) and patches/smooth_shapes.c (sky).
-    static const std::string color_grade_option = "android_color_grade";
-    config.add_enum_option(
-        color_grade_option,
-        "Graphics Style",
-        "<recomp-color primary>Remaster</recomp-color>: a modern finish, with a soft glow, richer colour and deeper skies. "
-        "<recomp-color primary>Toon</recomp-color>: a cel-shaded look in the spirit of Wind Waker, with ink outlines, lighting in clean bands, "
-        "bold colour and a bright sky (with HD Textures on, textures are repainted in flat colour too).",
-        EnumOptionVector{ {0u, "Original", "Original"}, {1u, "Remaster", "Remaster"}, {2u, "Toon", "Toon"} },
-        0u
-    );
-    config.add_option_change_callback(color_grade_option,
-        [](recomp::config::ConfigValueVariant, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
-            dk64_get_smooth_shapes();   // pushes the picture settings to the renderer
-        });
-
-    // Android: HD Textures (experimental). Every texture is upscaled 4x on the phone by an AI
-    // model (Real-ESRGAN via ncnn) as the game loads it, and kept in hd_textures/ so it's only
-    // made once (lib/rt64 src/render/rt64_auto_hd.h). A texture pack takes priority over it.
-    static const std::string hd_textures_option = "android_hd_textures";
-    config.add_enum_option(
-        hd_textures_option,
-        "HD Textures (Experimental)",
-        "Upscales every texture 4x with an AI model on your phone, for sharp, clean, high-resolution surfaces. "
-        "Textures sharpen a moment after they first appear, then are saved so they're instant next time. "
-        "<recomp-color primary>Best</recomp-color> looks better but takes longer the first time. Uses more memory and storage.",
-        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "Fast", "Fast"}, {2u, "Best", "Best"} },
-        0u
-    );
-    config.add_option_change_callback(hd_textures_option,
-        [](recomp::config::ConfigValueVariant, recomp::config::ConfigValueVariant, recomp::config::OptionChangeContext) {
-            dk64_get_smooth_shapes();
-        });
-
-    // Android: Moving Water: level water surfaces get a fine grid that rolls with gentle waves,
-    // with brighter crests (patches/smooth_core.c, the same level rebuild as Smooth Shapes).
-    static const std::string moving_water_option = "android_moving_water";
-    config.add_enum_option(
-        moving_water_option,
-        "Moving Water",
-        "Gentle rolling waves on water that's part of the scenery (like the sea around DK Isles), with light catching the crests.",
-        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
-        0u
-    );
-
-    // Android: Soft Shadows (experimental): ambient occlusion worked out for the level geometry
-    // when an area loads (same rebuild as Smooth Shapes, which it can be used with or without).
-    static const std::string soft_shadows_option = "android_soft_shadows";
-    config.add_enum_option(
-        soft_shadows_option,
-        "Soft Shadows (Experimental)",
-        "Darkens corners, crevices and the ground under overhangs, for more depth than the original lighting. "
-        "Worked out when an area loads (or when you change this), so that takes a moment longer.",
-        EnumOptionVector{ {0u, "Off", "Off"}, {1u, "On", "On"} },
-        0u
-    );
-
     // Android: RT64's "idle work", a tiny GPU job every millisecond between frames that stops
     // the GPU clocking right down. The performance hints now do that job, so it's off by default
     // (less heat, so less throttling later on); kept as an option to compare.
@@ -1098,24 +1017,6 @@ static void add_graphics_options(recomp::config::Config &config) {
 
 dk64::CutsceneBordersMode dk64::get_cutscene_borders() {
     return get_graphics_config_enum_value<dk64::CutsceneBordersMode>(dk64::configkeys::graphics::cutscene_borders);
-}
-
-// The game asks for these every frame (patches/smooth_shapes.c); the renderer's picture settings
-// (style, HD textures) are pushed from here too, so they follow the menu without relying on callbacks.
-extern "C" int dk64_get_smooth_shapes() {
-#if defined(__ANDROID__)
-    const int style = (int)get_graphics_config_enum_value<uint32_t>("android_color_grade");
-    const int hd = (int)get_graphics_config_enum_value<uint32_t>("android_hd_textures");
-    static const std::string hd_dir = (recomp::get_config_path() / "hd_textures").string();
-    rt64_set_color_grade(style);
-    rt64_set_auto_hd(hd, hd_dir.c_str(), style == 2 ? 1 : 0);
-    return (int)get_graphics_config_enum_value<uint32_t>("android_smooth_shapes") |
-        ((int)get_graphics_config_enum_value<uint32_t>("android_soft_shadows") << 4) |
-        (style << 7) |
-        ((int)get_graphics_config_enum_value<uint32_t>("android_moving_water") << 6);
-#else
-    return 0;
-#endif
 }
 
 int dk64::get_draw_distance() {
