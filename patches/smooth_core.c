@@ -532,6 +532,13 @@ u32 sm_build(SmBlock *blocks, int nblocks, const SmParams *p, void *pool_mem, u3
             Face *f = &m->f[i]; f32 ny = m->fn[i].y;
             f->water = !f->degenerate && blocks[f->block].group != 0 && (ny > 0.97f || ny < -0.97f) &&
                 m->wpos[f->w[0]].y == m->wpos[f->w[1]].y && m->wpos[f->w[1]].y == m->wpos[f->w[2]].y;   // water is exactly level
+            if (f->water) {
+                // ...and see-through by a fixed amount (the DK Isles sea is 191; 0 where it fades at the shore).
+                // Ground layers that blend fully solid with fully clear (Japes' paths into grass) aren't water.
+                const SmVtx *bv = blocks[f->block].vtx; int amax = 0;
+                for (k = 0; k < 3; k++) { int al = bv[f->c[k]].cn[3]; if (al > amax) amax = al; }
+                if (amax < 64 || amax > 250) f->water = 0;
+            }
             wp[i] = i; wlen[i] = 0; wcnt[i] = 0;
         }
         for (i = 0; i < m->ne; i++) {
