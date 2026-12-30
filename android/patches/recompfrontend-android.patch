@@ -1222,7 +1222,7 @@ index 8d442e6..6699ec4 100644
              [this](const std::string &text)
              {
 diff --git a/recompui/src/composites/ui_mod_menu.cpp b/recompui/src/composites/ui_mod_menu.cpp
-index 39a7abc..7d403fe 100644
+index 39a7abc..a02a6cc 100644
 --- a/recompui/src/composites/ui_mod_menu.cpp
 +++ b/recompui/src/composites/ui_mod_menu.cpp
 @@ -9,6 +9,7 @@
@@ -1233,7 +1233,7 @@ index 39a7abc..7d403fe 100644
  
  #include <string>
  
-@@ -287,6 +288,39 @@ void ModMenu::refresh_mods(bool scan_mods) {
+@@ -287,6 +288,43 @@ void ModMenu::refresh_mods(bool scan_mods) {
      create_mod_list();
  }
  
@@ -1254,6 +1254,10 @@ index 39a7abc..7d403fe 100644
 +        "Remove",
 +        "Cancel",
 +        [this, mod_id]() {
++            // This runs inside the prompt's button handler, while the prompt's UI context is the
++            // current one. Rebuilding the mod list here created its elements in the wrong context
++            // and crashed the app, so only delete the file now and let the mod menu rebuild the
++            // list on its next update, in its own context (like the Refresh button does).
 +            std::filesystem::path path = recomp::mods::get_mod_filename(mod_id);
 +            recomp::mods::enable_mod(mod_id, false);
 +            std::error_code ec;
@@ -1261,7 +1265,7 @@ index 39a7abc..7d403fe 100644
 +                std::filesystem::remove_all(path, ec);
 +            }
 +            active_mod_index = -1;
-+            refresh_mods(true);
++            set_mods_dirty(true);
 +        },
 +        []() {},
 +        recompui::ButtonStyle::Danger,
@@ -1273,7 +1277,7 @@ index 39a7abc..7d403fe 100644
  void ModMenu::open_mods_folder() {
      std::filesystem::path mods_directory = recomp::mods::get_mods_directory();
  #if defined(WIN32)
-@@ -730,8 +764,15 @@ ModMenu::ModMenu(ResourceId rid, Element *parent) : Element(rid, parent) {
+@@ -730,8 +768,15 @@ ModMenu::ModMenu(ResourceId rid, Element *parent) : Element(rid, parent) {
              refresh_button = context.create_element<IconButton>(footer_container, "icons/Reset.svg", recompui::ButtonStyle::Secondary, recompui::IconButtonSize::XLarge);
              refresh_button->add_pressed_callback([this](){ refresh_mods(true); });
  
