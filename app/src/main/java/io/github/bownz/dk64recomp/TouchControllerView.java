@@ -987,7 +987,7 @@ public final class TouchControllerView extends View {
         boolean lit, usable;
         String label = null;
         int kong = moves.state.currentKong;
-        if (kong < 0 || kong >= GameState.KONG_COUNT) {
+        if (kong < 0 || kong >= moves.state.kongCount()) {
             kong = GameState.DK;
         }
         TouchMoves.Dynamic dyn = c.dynamic ? moves.dynamic() : TouchMoves.Dynamic.NONE;

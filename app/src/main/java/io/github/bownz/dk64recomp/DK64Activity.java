@@ -540,8 +540,14 @@ public class DK64Activity extends SDLActivity
         }
     }
 
+    /**
+     * RomIcons.assets is a necessary new addition to support Krusha's icons
+     * (w/ the Krusha Expansion mod). Maybe I could have exported it from the nrm
+     * dynamically, but I'm not smart enough for that.
+     */
     public String getDataDirectory() {
         String dir = storage.resolveDataDirectory();
+        RomIcons.assets = getAssets();
         RomIcons.dataDirectory = dir;
         BundledMods.install(this, dir);
         return dir;

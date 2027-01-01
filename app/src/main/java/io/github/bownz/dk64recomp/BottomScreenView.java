@@ -29,11 +29,11 @@ import android.view.View;
  */
 public final class BottomScreenView extends View {
 
-    private static final String[] KONG_NAMES = { "Donkey Kong", "Diddy Kong", "Lanky Kong", "Tiny Kong", "Chunky Kong" };
-    private static final String[] KONG_SHORT = { "DK", "Diddy", "Lanky", "Tiny", "Chunky" };
+    private static final String[] KONG_NAMES = { "Donkey Kong", "Diddy Kong", "Lanky Kong", "Tiny Kong", "Chunky Kong", "Krusha" };
+    private static final String[] KONG_SHORT = { "DK", "Diddy", "Lanky", "Tiny", "Chunky", "Krusha" };
     private static final int[] KONG_COLORS = {
         Color.rgb(242, 194, 48), Color.rgb(217, 56, 58), Color.rgb(60, 120, 216),
-        Color.rgb(155, 89, 208), Color.rgb(76, 175, 80),
+        Color.rgb(155, 89, 208), Color.rgb(76, 175, 80), Color.rgb(132, 146, 170),
     };
 
     // Jungle and wood palette.
@@ -84,10 +84,10 @@ public final class BottomScreenView extends View {
     private int buttonsMode = GameState.BUTTONS_ON;
     private boolean zShown;
     private long zChangedAt, slideTickAt;
-    /** Tabs: the five Kongs, then shared (non-Kong) collectibles. */
-    private static final int SHARED_TAB = GameState.KONG_COUNT;
-    private static final int TAB_COUNT = GameState.KONG_COUNT;   // shared items are on the pause screen
-    private final RectF[] tabRects = new RectF[TAB_COUNT];
+    /** Tabs: the five Kongs (and Krusha, with Krusha Expansion), then shared (non-Kong) collectibles. */
+    private static final int SHARED_TAB = GameState.MAX_KONGS;
+    private int tabCount = GameState.KONG_COUNT;   // shared items are on the pause screen
+    private final RectF[] tabRects = new RectF[GameState.MAX_KONGS];
     private final RectF locationRect = new RectF();
     private final RectF carryRect = new RectF();
     private final RectF pauseHeadRect = new RectF(), pausePrevRect = new RectF(), pauseNextRect = new RectF(), pauseTableRect = new RectF();
@@ -207,6 +207,9 @@ public final class BottomScreenView extends View {
     // direction and held until the Kong changes, released, and repeated until it's the
     // tapped one. The mod ignores the D-pad while tagging isn't allowed (in the air, holding
     // something, ...); if the Kong doesn't change in time the swap gives up.
+    //
+    // With Krusha Expansion, only its own Tag Anywhere setting can tag Krusha (the Tag
+    // Anywhere mod knows just the five Kongs, and takes the D-pad over when both are on).
 
     private static final long SWAP_TICK_MS = 20;
     private static final long SWAP_STEP_TIMEOUT_MS = 700;
@@ -230,13 +233,15 @@ public final class BottomScreenView extends View {
         if ((bits & GameState.SWAP_SETTING) == 0) {
             return false;
         }
-        if ((bits & GameState.SWAP_MOD) == 0) {
-            if (!swapHintShown) {
-                swapHintShown = true;
-                android.widget.Toast.makeText(getContext(),
-                    "Touch Kong Swap needs the Tag Anywhere mod: enable it in Mods, then restart the game.",
-                    android.widget.Toast.LENGTH_LONG).show();
-            }
+        boolean standalone = (bits & GameState.SWAP_MOD) != 0;
+        if (!standalone && (bits & GameState.SWAP_KRUSHA_TAG) == 0) {
+            swapHint(state.krusha
+                ? "Touch Kong Swap needs Tag Anywhere: turn it on in the Krusha Expansion mod's settings, then restart the game."
+                : "Touch Kong Swap needs the Tag Anywhere mod: enable it in Mods, then restart the game.");
+            return false;
+        }
+        if (standalone && state.krusha && (k == GameState.KRUSHA || state.currentKong == GameState.KRUSHA)) {
+            swapHint("The Tag Anywhere mod can't tag Krusha: disable it, and turn on Tag Anywhere in the Krusha Expansion mod's settings.");
             return false;
         }
         selectedKong = -1;   // follow the Kong being played
@@ -247,21 +252,23 @@ public final class BottomScreenView extends View {
         if ((bits & GameState.SWAP_PLAYING) == 0) {
             return true;     // paused or in a cutscene: the D-pad would go to a menu
         }
-        // Count steps each way through the freed Kongs (the mod skips locked ones).
+        // Count steps each way through the freed Kongs (the mod skips locked ones). Krusha's
+        // own Tag Anywhere never skips him, so don't go the way that passes him.
+        int ring = standalone ? GameState.KONG_COUNT : state.kongCount();
         int right = 0, left = 0;
-        for (int i = 1, kong = state.currentKong; i <= GameState.KONG_COUNT; i++) {
-            kong = (kong + 1) % GameState.KONG_COUNT;
+        for (int i = 1, kong = state.currentKong; i <= ring; i++) {
+            kong = (kong + 1) % ring;
             if (!isLocked(kong)) {
-                right++;
+                right += kong == GameState.KRUSHA && k != kong ? ring : 1;
             }
             if (kong == k) {
                 break;
             }
         }
-        for (int i = 1, kong = state.currentKong; i <= GameState.KONG_COUNT; i++) {
-            kong = (kong + GameState.KONG_COUNT - 1) % GameState.KONG_COUNT;
+        for (int i = 1, kong = state.currentKong; i <= ring; i++) {
+            kong = (kong + ring - 1) % ring;
             if (!isLocked(kong)) {
-                left++;
+                left += kong == GameState.KRUSHA && k != kong ? ring : 1;
             }
             if (kong == k) {
                 break;
@@ -280,8 +287,15 @@ public final class BottomScreenView extends View {
         return true;
     }
 
+    private void swapHint(String hint) {
+        if (!swapHintShown) {
+            swapHintShown = true;
+            android.widget.Toast.makeText(getContext(), hint, android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void swapPress() {
-        if (++swapSteps > GameState.KONG_COUNT) {
+        if (++swapSteps > state.kongCount()) {
             swapEnd();   // went all the way round without reaching it
             return;
         }
@@ -477,7 +491,7 @@ public final class BottomScreenView extends View {
         c.drawCircle(osX, cy, r * 0.87f, paint);
         paint.setStyle(Paint.Style.FILL);
         int kong = state.currentKong;
-        if (kong < 0 || kong >= GameState.KONG_COUNT || !RomIcons.draw(c, RomIcons.face[kong], osX, cy, r * 0.55f)) {
+        if (kong < 0 || kong >= state.kongCount() || !RomIcons.draw(c, RomIcons.face[kong], osX, cy, r * 0.55f)) {
             DkIcons.eye(c, osX, cy, r * 0.45f);
         }
         // Cross over the face.
@@ -537,7 +551,7 @@ public final class BottomScreenView extends View {
         c.restoreToCount(saved);
     }
 
-    /** The tab being shown: a Kong (0-4) or SHARED_TAB. */
+    /** The tab being shown: a Kong (0-4, 5: Krusha) or SHARED_TAB. */
     private int displayedKong() {
         // In a Tag Barrel: whoever you're looking at.
         int tag = state.inGame() ? GameState.tagBarrelKong() : -1;
@@ -561,7 +575,7 @@ public final class BottomScreenView extends View {
 
     /** Kongs not freed yet in the running game (unknown before a game starts: all shown). */
     private boolean isLocked(int k) {
-        return k < GameState.KONG_COUNT && state.inGame() && !state.isFreed(k);
+        return k < state.kongCount() && state.inGame() && !state.isFreed(k);
     }
 
     // Movement Polish: an action button pressed while another move is running (or the Kong is
@@ -680,11 +694,16 @@ public final class BottomScreenView extends View {
         // Bigger barrels when they have the whole width.
         float tabH = unit * (buttonsShown ? 0.13f : 0.17f);
         float tabsTop = h - m - tabH;
+        tabCount = state.kongCount();
         float tabGap = m * 0.5f;
-        float tabW = (right - left - tabGap * (TAB_COUNT - 1)) / TAB_COUNT;
-        for (int i = 0; i < TAB_COUNT; i++) {
+        float tabW = (right - left - tabGap * (tabCount - 1)) / tabCount;
+        for (int i = 0; i < tabRects.length; i++) {
             float l = left + i * (tabW + tabGap);
-            tabRects[i].set(l, tabsTop, l + tabW, tabsTop + tabH);
+            if (i < tabCount) {
+                tabRects[i].set(l, tabsTop, l + tabW, tabsTop + tabH);
+            } else {
+                tabRects[i].setEmpty();
+            }
         }
         locationRect.setEmpty();
         panelRect.set(left, carryRect.bottom + m * 0.6f, right, tabsTop - m * 0.6f);
@@ -759,8 +778,9 @@ public final class BottomScreenView extends View {
             return;
         }
         watch("kong", state.currentKong, "tab" + state.currentKong);
-        if (GameState.bottomButtonsMode() != buttonsMode || GameState.bottomFirstPerson() != fpSetting) {
-            layoutFor(getWidth(), getHeight());   // the setting changed
+        if (GameState.bottomButtonsMode() != buttonsMode || GameState.bottomFirstPerson() != fpSetting
+                || state.kongCount() != tabCount) {
+            layoutFor(getWidth(), getHeight());   // a setting changed, or Krusha is (or isn't) in
         }
         if (fpShown) {
             drawFirstPersonButton(canvas);
@@ -899,6 +919,32 @@ public final class BottomScreenView extends View {
         }
     }
 
+    /** Krusha's five coloured keys, centred: those found, and shadows of the others. */
+    private void drawKrushaKeys(Canvas c, float left, float right, float cy, float rowH) {
+        int found = state.krushaKeys();
+        int n = RomIcons.krushaKey.length;
+        float r = rowH * 0.42f;
+        float step = Math.min((right - left) / n, r * 3f);
+        float x = (left + right - step * (n - 1)) / 2f;
+        RomIcons.ensureAnimations();
+        for (int i = 0; i < n; i++, x += step) {
+            Bitmap key = RomIcons.krushaKey[i];
+            if ((found & (1 << i)) == 0) {
+                if (!RomIcons.drawShadow(c, key, x, cy, r)) {
+                    DkIcons.key(c, x, cy, r, Color.argb(64, 255, 255, 255));
+                }
+                continue;
+            }
+            // Turning, like the Boss Keys under the table.
+            if (RomIcons.hasAnimation(key)) {
+                animating = true;
+            }
+            if (!RomIcons.draw(c, RomIcons.frame(key, android.os.SystemClock.uptimeMillis(), 12), x, cy, r)) {
+                DkIcons.key(c, x, cy, r, KONG_COLORS[i]);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------------
     // Pause screen: everyone's progress for a level
     // ------------------------------------------------------------------------------
@@ -1004,7 +1050,7 @@ public final class BottomScreenView extends View {
         float colW = (board.width() - nameW) / PAUSE_COLUMNS.length;
         float headRowH = board.height() * 0.17f;
         float footH = board.height() * 0.18f;
-        float rowH = (board.height() - headRowH - footH) / GameState.KONG_COUNT;
+        float rowH = (board.height() - headRowH - footH) / state.kongCount();
 
         // Column icons (from DK's rows, so the per-Kong icons show DK's colour).
         java.util.List<Row> dkRows = rowsFor(GameState.DK, level);
@@ -1017,7 +1063,7 @@ public final class BottomScreenView extends View {
             sprite(c, x, y, Math.min(headRowH * 0.5f, colW * 0.4f), r);
         }
 
-        for (int k = 0; k < GameState.KONG_COUNT; k++) {
+        for (int k = 0; k < state.kongCount(); k++) {
             float top = board.top + headRowH + k * rowH;
             boolean locked = isLocked(k);
             boolean playing = k == state.currentKong;
@@ -1044,6 +1090,12 @@ public final class BottomScreenView extends View {
             text.setTextAlign(Paint.Align.LEFT);
             text.setTextSize(fitText(name, nameW * 0.52f, tmp.height() * 0.42f));
             outlined(c, name, fx + faceR * 1.35f, cy + text.getTextSize() * 0.36f, locked ? Color.rgb(140, 130, 120) : CREAM);
+
+            if (k == GameState.KRUSHA && locked && state.krushaKeys() != 0) {
+                // Instead of empty counts: the keys that free him.
+                drawKrushaKeys(c, board.left + nameW, tmp.right, cy, tmp.height());
+                continue;
+            }
 
             java.util.List<Row> rows = locked ? null : rowsFor(k, level);
             for (int col = 0; col < PAUSE_COLUMNS.length; col++) {
@@ -1728,7 +1780,7 @@ public final class BottomScreenView extends View {
         if (!state.inGame()) {
             String hint = "Start a game to see health";
             float hintX = healthX - melonR;
-            text.setTextSize(fitText(hint, tabRects[TAB_COUNT - 1].right - hintX, melonR * 0.55f));
+            text.setTextSize(fitText(hint, tabRects[tabCount - 1].right - hintX, melonR * 0.55f));
             outlined(c, hint, hintX, healthY + melonR * 0.2f, CREAM);
             return;
         }
@@ -1842,7 +1894,7 @@ public final class BottomScreenView extends View {
         int shown = displayedKong();
         int playing = state.inGame() ? playingKong() : -1;   // in a Tag Barrel: the one you'd tag to
         text.setTextAlign(Paint.Align.CENTER);
-        for (int i = 0; i < tabRects.length; i++) {
+        for (int i = 0; i < tabCount; i++) {
             // Barrels keep a barrel's proportions however wide the tab is.
             RectF t = tabRects[i];
             float bw = Math.min(t.width(), t.height() * 0.95f);
@@ -1947,10 +1999,10 @@ public final class BottomScreenView extends View {
             }
             if (all) {
                 int golden = 0;
-                for (GameState.Kong k : state.kongs) {
-                    golden += k.goldenBananas;
+                for (int k = 0; k < state.kongCount(); k++) {
+                    golden += state.kongs[k].goldenBananas;
                 }
-                rows.add(0, colored(new Row("Golden Bananas", RomIcons.goldenBanana, 0, golden, 201), Color.rgb(60, 150, 60)));
+                rows.add(0, colored(new Row("Golden Bananas", RomIcons.goldenBanana, 0, golden, state.goldenBananaTotal()), Color.rgb(60, 150, 60)));
             }
             return rows;
         }
@@ -1967,12 +2019,12 @@ public final class BottomScreenView extends View {
             }
             golden += state.goldenByLevel[tab][l];
             coloured += state.colouredByLevel[tab][l];
-            goldenTotal += l <= GameState.ISLES ? 5 : 0;        // 5 per Kong per level and Isles
-            colouredTotal += l < GameState.ISLES ? 100 : 0;     // 100 per Kong per level
-            int bp = GameState.blueprintFlag(tab, l), md = GameState.medalFlag(tab, l);
+            goldenTotal += l <= GameState.ISLES ? GameState.goldenBananasPerLevel(tab) : 0;   // levels and Isles
+            colouredTotal += l < GameState.ISLES ? GameState.bananasPerLevel(tab) : 0;        // levels
+            int bp = state.blueprint(tab, l), md = GameState.medalFlag(tab, l);
             if (bp >= 0) {
                 printsTotal++;
-                prints += state.flag(bp) ? 1 : 0;
+                prints += bp;
             }
             if (md >= 0) {
                 medalsTotal++;
@@ -2582,7 +2634,7 @@ public final class BottomScreenView extends View {
                     return true;
                 }
                 boolean current = state.inGame() && i == state.currentKong;
-                if (i < GameState.KONG_COUNT && trySwap(i, current)) {
+                if (i < state.kongCount() && trySwap(i, current)) {
                     return true;
                 }
                 // Tapping the Kong you're playing (or the one already shown) goes back to

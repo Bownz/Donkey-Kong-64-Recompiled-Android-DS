@@ -1,8 +1,14 @@
 package io.github.bownz.dk64recomp;
 
+import android.content.res.AssetManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.util.Log;
 
@@ -10,7 +16,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.util.function.UnaryOperator;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -120,38 +128,50 @@ final class RomIcons {
 
     static volatile Bitmap melon, orange, film, goldenBanana;
     static volatile Bitmap medal, blueprint, crown, key, rainbowCoin, fairy, crosshair, crystal;
-    static final Bitmap[] coin = new Bitmap[5];
-    static final Bitmap[] blueprintByKong = new Bitmap[5];
+    // Per character, index 5 being Krusha (with Krusha Expansion): his face and shout are the
+    // mod's art (assets/krusha), his silver collectibles and lime rounds are Chunky's and the
+    // orange recoloured as the mod recolours them.
+    static final Bitmap[] coin = new Bitmap[6];
+    static final Bitmap[] blueprintByKong = new Bitmap[6];
     // The game's medal is gold for everyone; this is it recoloured to each Kong's colour.
-    static final Bitmap[] medalByKong = new Bitmap[5];
+    static final Bitmap[] medalByKong = new Bitmap[6];   // (Krusha has none)
     private static final int[] KONG_HUES = { -1, 0xD9383A, 0x3C78D8, 0x9B59D0, 0x4CAF50 };
     // The HUD / pause-screen health melon by quarters left: [0] = 1 quarter ... [3] = full.
     // The game draws the full one faintly behind the current one (code_10D2D0.c).
     static final Bitmap[] healthMelon = new Bitmap[4];
-    static final Bitmap[] face = new Bitmap[5];
-    static final Bitmap[] banana = new Bitmap[5];
-    static final Bitmap[] weapon = new Bitmap[5];
-    static final Bitmap[] instrument = new Bitmap[5];
+    static final Bitmap[] face = new Bitmap[6];
+    static final Bitmap[] banana = new Bitmap[6];
+    static final Bitmap[] weapon = new Bitmap[6];
+    static final Bitmap[] instrument = new Bitmap[6];
+
+    // The five keys that free Krusha: the Boss Key in each Kong's key colour, DK ... Chunky
+    // (yellow, red, blue, purple, green; rekongpiled-mod/src/keys.c).
+    static final Bitmap[] krushaKey = new Bitmap[5];
+    private static final int[] KEY_COLOURS = { 0xFFDC2D, 0xF52D2D, 0x3269FF, 0xCD41F5, 0x41DC50 };
 
     // ---- Animation ----
     // The pause screen shows the items spinning, as in the game: each still above is one
     // frame of a game sprite; its other frames are found (once the game has set up its sprite
     // table) and decoded the same way.
     private static final class Animatable {
-        final Bitmap still; final Spec spec; final int hue;
-        Animatable(Bitmap still, Spec spec, int hue) { this.still = still; this.spec = spec; this.hue = hue; }
+        final Bitmap still; final Spec spec; final UnaryOperator<int[]> colour;
+        Animatable(Bitmap still, Spec spec, UnaryOperator<int[]> colour) { this.still = still; this.spec = spec; this.colour = colour; }
     }
     private static final java.util.List<Animatable> animatable = new java.util.ArrayList<>();
     private static final java.util.Map<Bitmap, Bitmap[]> animations = new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile boolean animationsStarted;
     private static volatile long retryAt;
 
-    private static void animate(Bitmap still, Spec spec, int hue) {
+    private static void animate(Bitmap still, Spec spec, UnaryOperator<int[]> colour) {
         if (still != null) {
             synchronized (animatable) {
-                animatable.add(new Animatable(still, spec, hue));
+                animatable.add(new Animatable(still, spec, colour));
             }
         }
+    }
+
+    private static void animate(Bitmap still, Spec spec) {
+        animate(still, spec, null);
     }
 
     /**
@@ -192,8 +212,8 @@ final class RomIcons {
                             ok = false;
                             break;
                         }
-                        if (a.hue >= 0) {
-                            argb = recolor(argb, a.hue);
+                        if (a.colour != null) {
+                            argb = a.colour.apply(argb);
                         }
                         frames[i] = Bitmap.createBitmap(argb, a.spec.width, a.spec.height, Bitmap.Config.ARGB_8888);
                     }
@@ -269,6 +289,8 @@ final class RomIcons {
 
     /** The game's data folder (holding DK64.z64), set by DK64Activity once it's known. */
     static volatile String dataDirectory;
+    /** The app's assets, for Krusha's art; set along with {@link #dataDirectory}. */
+    static volatile AssetManager assets;
 
     private static volatile boolean started;
     // A load that found nothing (e.g. the ROM was being written as the game started) is
@@ -276,6 +298,7 @@ final class RomIcons {
     private static volatile long retryLoadAt;
     private static final Paint PAINT = new Paint(Paint.FILTER_BITMAP_FLAG);
     private static final RectF DST = new RectF();
+    private static final ColorFilter SHADOW = new PorterDuffColorFilter(Color.argb(64, 255, 255, 255), PorterDuff.Mode.SRC_IN);
 
     private RomIcons() {}
 
@@ -313,15 +336,15 @@ final class RomIcons {
                 fairy = load(f, FAIRY);
                 crosshair = load(f, CROSSHAIR);
                 crystal = loadWidestFrame(f, CRYSTAL_FIRST, CRYSTAL_FRAMES, 40, 51);
-                animate(goldenBanana, GOLDEN_BANANA, -1);
-                animate(crown, CROWN, -1);
-                animate(key, KEY, -1);
-                animate(rainbowCoin, RAINBOW_COIN, -1);
-                animate(fairy, FAIRY, -1);
+                animate(goldenBanana, GOLDEN_BANANA);
+                animate(crown, CROWN);
+                animate(key, KEY);
+                animate(rainbowCoin, RAINBOW_COIN);
+                animate(fairy, FAIRY);
                 // The action buttons' items spin once when picked up (BottomScreenView), with their
                 // own sprite frames where the game has them.
-                animate(orange, ORANGE, -1);
-                animate(film, FILM, -1);
+                animate(orange, ORANGE);
+                animate(film, FILM);
                 int[] medalPixels = pixels(f, MEDAL);
                 int found = count(melon, orange, film, goldenBanana, medal, blueprint, crown, key, rainbowCoin, fairy, crosshair, crystal);
                 for (int k = 0; k < 5; k++) {
@@ -330,8 +353,9 @@ final class RomIcons {
                         medalByKong[k] = Bitmap.createBitmap(KONG_HUES[k] < 0 ? medalPixels : recolor(medalPixels, KONG_HUES[k]),
                             MEDAL.width, MEDAL.height, Bitmap.Config.ARGB_8888);
                     }
-                    animate(medalByKong[k], MEDAL, KONG_HUES[k]);
-                    animate(coin[k], COIN[k], -1);
+                    final int hue = KONG_HUES[k];
+                    animate(medalByKong[k], MEDAL, hue < 0 ? null : argb -> recolor(argb, hue));
+                    animate(coin[k], COIN[k]);
                     found += count(coin[k]);
                 }
                 for (int q = 0; q < 4; q++) {
@@ -342,17 +366,18 @@ final class RomIcons {
                 for (int k = 0; k < 5; k++) {
                     banana[k] = load(f, BANANA[k]);
                     blueprintByKong[k] = load(f, BLUEPRINT_BY_KONG[k]);
-                    animate(banana[k], BANANA[k], -1);
-                    animate(blueprintByKong[k], BLUEPRINT_BY_KONG[k], -1);
+                    animate(banana[k], BANANA[k]);
+                    animate(blueprintByKong[k], BLUEPRINT_BY_KONG[k]);
                     found += count(blueprintByKong[k]);
                     weapon[k] = load(f, WEAPON[k]);
                     instrument[k] = load(f, INSTRUMENT[k]);
-                    animate(weapon[k], WEAPON[k], -1);
-                    animate(instrument[k], INSTRUMENT[k], -1);
+                    animate(weapon[k], WEAPON[k]);
+                    animate(instrument[k], INSTRUMENT[k]);
                     face[k] = loadFace(f, FACE_HALVES[k]);
                     found += count(banana[k], weapon[k], instrument[k], face[k]);
                 }
-                Log.i(TAG, "Bottom screen: " + found + " of 46 icons loaded from the ROM");
+                found += loadKrusha(f);
+                Log.i(TAG, "Bottom screen: " + found + " of 57 icons loaded");
                 loaded = found;
             } catch (IOException | RuntimeException e) {
                 Log.w(TAG, "Bottom screen: couldn't read icons from the ROM", e);
@@ -364,6 +389,99 @@ final class RomIcons {
                 onLoaded.run();
             }
         }, "DK64RomIcons").start();
+    }
+
+    /** Krusha's icons (index 5). Returns how many loaded. */
+    private static int loadKrusha(RandomAccessFile f) {
+        int k = GameState.KRUSHA, chunky = GameState.CHUNKY;
+        banana[k] = recoloured(f, BANANA[chunky], RomIcons::silver);
+        coin[k] = recoloured(f, COIN[chunky], RomIcons::silver);
+        blueprintByKong[k] = recoloured(f, BLUEPRINT_BY_KONG[chunky], RomIcons::silver);
+        weapon[k] = recoloured(f, ORANGE, RomIcons::lime);
+        Bitmap portrait = asset("krusha/face.png");
+        if (portrait != null) {
+            // The art fills its square; pad it so it sits inside the round portraits.
+            int size = portrait.getWidth() * 6 / 5;
+            face[k] = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            new Canvas(face[k]).drawBitmap(portrait, (size - portrait.getWidth()) / 2f, (size - portrait.getHeight()) / 2f, null);
+        }
+        Bitmap shout = asset("krusha/shout.png");
+        if (shout != null) {
+            // Drawn into the middle three quarters of its texture: trim the margin.
+            int w = shout.getWidth(), h = shout.getHeight();
+            instrument[k] = Bitmap.createBitmap(shout, w / 8, h / 8, w * 3 / 4, h * 3 / 4);
+        }
+        for (int i = 0; i < krushaKey.length; i++) {
+            final int colour = KEY_COLOURS[i];
+            krushaKey[i] = recoloured(f, KEY, argb -> tint(argb, colour));
+        }
+        return count(banana[k], coin[k], blueprintByKong[k], weapon[k], face[k], instrument[k]) + count(krushaKey);
+    }
+
+    /** As the mod colours its keys: the colour's hue, keeping each texel's brightness. */
+    private static int[] tint(int[] argb, int rgb) {
+        int[] out = argb.clone();
+        float[] target = new float[3], hsv = new float[3];
+        Color.colorToHSV(rgb, target);
+        for (int i = 0; i < out.length; i++) {
+            int p = out[i];
+            Color.colorToHSV(p, hsv);
+            hsv[0] = target[0];
+            hsv[1] *= target[1];
+            out[i] = (p & 0xFF000000) | (Color.HSVToColor(hsv) & 0xFFFFFF);
+        }
+        return out;
+    }
+
+    /** A sprite (and its animation) with its colours changed. */
+    private static Bitmap recoloured(RandomAccessFile f, Spec spec, UnaryOperator<int[]> colour) {
+        int[] argb = pixels(f, spec);
+        if (argb == null) {
+            return null;
+        }
+        Bitmap still = Bitmap.createBitmap(colour.apply(argb), spec.width, spec.height, Bitmap.Config.ARGB_8888);
+        animate(still, spec, colour);
+        return still;
+    }
+
+    private static Bitmap asset(String name) {
+        AssetManager a = assets;
+        if (a == null) {
+            return null;
+        }
+        try (InputStream in = a.open(name)) {
+            return BitmapFactory.decodeStream(in);
+        } catch (IOException e) {
+            Log.w(TAG, "Bottom screen: couldn't load " + name, e);
+            return null;
+        }
+    }
+
+    /** Krusha's silver: the mod's grey for his collectibles (build/m2_pickups.py). */
+    private static int[] silver(int[] argb) {
+        int[] out = argb.clone();
+        for (int i = 0; i < out.length; i++) {
+            int p = out[i];
+            int r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+            int l = Math.min(255, Math.round((0.2126f * r + 0.7152f * g + 0.0722f * b) * 224 / (255 * 0.9278f)));
+            out[i] = (p & 0xFF000000) | l << 16 | l << 8 | l;
+        }
+        return out;
+    }
+
+    /** Krusha's lime rounds: only the orange peel changes hue (build/krusha_ammo.py). */
+    private static int[] lime(int[] argb) {
+        int[] out = argb.clone();
+        float[] hsv = new float[3];
+        for (int i = 0; i < out.length; i++) {
+            int p = out[i];
+            Color.colorToHSV(p, hsv);
+            if (hsv[1] > 0.25f && (hsv[0] < 0.18f * 360 || hsv[0] > 0.96f * 360)) {
+                hsv[0] = 0.23f * 360;
+                out[i] = (p & 0xFF000000) | (Color.HSVToColor(hsv) & 0xFFFFFF);
+            }
+        }
+        return out;
     }
 
     /** Lets {@link #ensureLoaded} try again in a few seconds. */
@@ -385,6 +503,14 @@ final class RomIcons {
         DST.set(cx - hw, cy - hh, cx + hw, cy + hh);
         c.drawBitmap(bitmap, null, DST, PAINT);
         return true;
+    }
+
+    /** Like {@link #draw}, but only the bitmap's shape, as a faint shadow (not found yet). */
+    static boolean drawShadow(Canvas c, Bitmap bitmap, float cx, float cy, float r) {
+        PAINT.setColorFilter(SHADOW);
+        boolean drawn = draw(c, bitmap, cx, cy, r);
+        PAINT.setColorFilter(null);
+        return drawn;
     }
 
     static Bitmap of(Bitmap[] perKong, int kong) {
