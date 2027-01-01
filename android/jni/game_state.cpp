@@ -41,8 +41,21 @@ namespace {
     std::atomic<int64_t> g_tag_target_set_at{0};
     constexpr const char* kTagAnywhereModId = "dk64_tag_anywhere";
 
+    // The Krusha Expansion mod (AuryArthan/DK64-Krusha-Expansion, rekongpiled-mod/): a sixth
+    // character in the game's unused sixth CharacterProgress. It grows every save record from
+    // 428 to 492 bytes and keeps his own collectibles in the 512 bits it adds
+    // (include/krusha_progress.h there).
+    constexpr const char* kKrushaModId = "krusha_prototype";
+    constexpr int kKrusha = 5;
+    constexpr int kKongSlots = 6;                          // DK ... Chunky, Krusha
+    constexpr uint32_t kKrushaRecordBytes = 492;
+    constexpr uint32_t kKrushaExtraBits = 512;
+    constexpr uint32_t kKrushaBlueprintBit = 473;          // one per level and Isles
+    constexpr uint32_t kKrushaRecruitBit = 496;            // 5 keys, 5 locks, rescued
+    constexpr uint32_t kKrushaRecruitBits = 11;
+
     // N64 virtual addresses (KSEG0) for the US 1.0 release.
-    constexpr uint32_t kCurrentCharacterIndex = 0x8074E77C; // u8[]: 0 DK, 1 Diddy, 2 Lanky, 3 Tiny, 4 Chunky
+    constexpr uint32_t kCurrentCharacterIndex = 0x8074E77C; // u8[]: 0 DK, 1 Diddy, 2 Lanky, 3 Tiny, 4 Chunky, 5 Krusha
     constexpr uint32_t kPlayerProgress = 0x807FC950;        // PlayerProgress, player 1
 
     // Permanent flags (saveFile.c: getFlagBlockAddress / isFlagSet). They live in the EEPROM
@@ -114,10 +127,14 @@ namespace {
         return *reinterpret_cast<const uint32_t*>(rdram + (address - 0x80000000u));
     }
 
+    int32_t file_size_bits(const uint8_t* rdram) {
+        const int32_t bits = static_cast<int16_t>(read_u16(rdram, kFileBitsBase));
+        return (((bits + 0x6B7) & -64) + 0x27) & -8;
+    }
+
     // Address of the current file's permanent flag block (saveFile.c: getFlagBlockAddress).
     uint32_t permanent_flag_block(const uint8_t* rdram) {
-        const int32_t bits = static_cast<int16_t>(read_u16(rdram, kFileBitsBase));
-        const int32_t file_size_bits = (((bits + 0x6B7) & -64) + 0x27) & -8;
+        const int32_t size_bits = file_size_bits(rdram);
         const uint8_t file = read_u8(rdram, kCurrentFile);
         uint32_t slot = 0;
         for (uint32_t i = 0; i < 4; i++) {
@@ -126,10 +143,63 @@ namespace {
                 break;
             }
         }
-        if (file_size_bits <= 0 || file_size_bits > 0x2000 * 8) {
+        if (size_bits <= 0 || size_bits > 0x2000 * 8) {
             return 0;
         }
-        return kEepromCopy + slot * static_cast<uint32_t>(file_size_bits / 8);
+        return kEepromCopy + slot * static_cast<uint32_t>(size_bits / 8);
+    }
+
+    // Loaded, not merely enabled: its bigger save layout is in place.
+    bool krusha_active(const uint8_t* rdram) {
+        return rdram != nullptr && recomp::mods::is_mod_enabled(kKrushaModId)
+            && file_size_bits(rdram) == static_cast<int32_t>(kKrushaRecordBytes * 8);
+    }
+
+    // A value from Krusha's extra save bits (the game's packed fields are little bit first
+    // within big-endian words). They follow the 800 permanent flags and the other bits.
+    uint32_t krusha_bits(const uint8_t* rdram, uint32_t block, uint32_t bit, uint32_t width) {
+        const uint32_t start = 800 + read_u16(rdram, kFileBitsBase) - kKrushaExtraBits + bit;
+        uint32_t value = 0;
+        for (uint32_t i = 0; i < width; i++) {
+            const uint32_t at = start + i;
+            value |= ((read_u32(rdram, block + (at >> 5) * 4) >> (at & 31)) & 1) << i;
+        }
+        return value;
+    }
+
+    // Bits: 7 Krusha Expansion is loaded, 8 Krusha is recruited, 9-13 his coloured keys
+    // found (DK's ... Chunky's), 16-23 his blueprints (bit 16 + level slot).
+    int read_krusha_flags(const uint8_t* rdram) {
+        if (!krusha_active(rdram)) {
+            return 0;
+        }
+        int flags = 1 << 7;
+        const uint32_t block = permanent_flag_block(rdram);
+        if (block != 0) {
+            const uint32_t all = (1u << kKrushaRecruitBits) - 1;
+            const uint32_t recruit = krusha_bits(rdram, block, kKrushaRecruitBit, kKrushaRecruitBits);
+            if (recruit == all) {
+                flags |= 1 << 8;
+            }
+            flags |= static_cast<int>(recruit & 0x1F) << 9;   // the first five are the keys
+            flags |= static_cast<int>(krusha_bits(rdram, block, kKrushaBlueprintBit, 8)) << 16;
+        }
+        return flags;
+    }
+
+    // Krusha Expansion's own Tag Anywhere setting. The mod reads it once, the first time a
+    // game is played (rekongpiled-mod/src/speed.c), so this does the same.
+    bool krusha_tag_setting() {
+        static std::atomic<int> setting{-1};
+        int value = setting.load();
+        if (value < 0) {
+            const auto option = recomp::mods::get_mod_config_value(kKrushaModId, "tag_anywhere");
+            const bool* as_bool = std::get_if<bool>(&option);
+            const uint32_t* as_u32 = std::get_if<uint32_t>(&option);
+            value = (as_bool != nullptr && *as_bool) || (as_u32 != nullptr && *as_u32 != 0) ? 1 : 0;
+            setting.store(value);
+        }
+        return value == 1;
     }
 
     bool permanent_flag(const uint8_t* rdram, uint32_t block, int flag) {
@@ -160,12 +230,14 @@ extern "C" void dk64_android_set_rdram(uint8_t* rdram) {
 // Output layout, mirrored in GameState.java:
 //   [0] current Kong index, [1] health (quarters), [2] melons,
 //   [3] standard ammo, [4] homing ammo, [5] oranges, [6] crystals, [7] film,
-//   then for each of the 5 Kongs (8 + k * 6):
+//   then for each of the 6 character slots (8 + k * 6; slot 5 is Krusha, only meaningful
+//   with Krusha Expansion):
 //   weapon, instrument, coins, instrument ammo, golden bananas (total), coloured bananas (total)
-//   then [38] progress bits: Kongs freed (bit 0 DK ... bit 4 Chunky), 5 oranges, 6 camera
-//   then [39] level index of the current map (0-6 levels, 7 Isles, 8 Helm; -1 elsewhere)
-//   then [40 + (k * 9 + level) * 2] golden bananas, coloured bananas for Kong k in that level
-//   then [130] 1 while the Kong is holding their gun out
+//   then [44] progress bits: Kongs freed (bit 0 DK ... bit 4 Chunky), 5 oranges, 6 camera,
+//   and Krusha's (read_krusha_flags)
+//   then [45] level index of the current map (0-6 levels, 7 Isles, 8 Helm; -1 elsewhere)
+//   then [46 + (k * 9 + level) * 2] golden bananas, coloured bananas for slot k in that level
+//   then [154] bananas held here, [155] state bits
 namespace {
     uint32_t handler(const uint8_t* rdram, uint8_t state, uint32_t button) {
         return read_u32(rdram, kInputHandlers + state * kInputHandlerSize + button);
@@ -290,7 +362,7 @@ Java_io_github_bownz_dk64recomp_GameState_nativeSpriteFrames(JNIEnv* env, jclass
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeHeldBananas(JNIEnv*, jclass, jint kong, jint level) {
     const uint8_t* rdram = g_rdram.load();
-    if (rdram == nullptr || kong < 0 || kong >= 5 || level < 0 || level >= kLevels) {
+    if (rdram == nullptr || kong < 0 || kong >= kKongSlots || level < 0 || level >= kLevels) {
         return 0;
     }
     return read_u16(rdram, kPlayerProgress + kong * kCharacterProgressSize + kCpColouredBananas + level * 2);
@@ -319,7 +391,7 @@ Java_io_github_bownz_dk64recomp_GameState_nativeTagBarrelKong(JNIEnv*, jclass) {
             __android_log_print(ANDROID_LOG_INFO, "DK64Tag", "loaded actor %d: %08X type %u, +0x17E %u",
                 i, actor, type, looking);
         }
-        if ((type == 98 || type == 136 || type == 137) && looking < 5 && found < 0) {
+        if ((type == 98 || type == 136 || type == 137) && looking < (krusha_active(rdram) ? kKongSlots : kKrusha) && found < 0) {
             found = looking;
         }
     }
@@ -334,7 +406,9 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeRead(JNIEnv* env, jclass, jintArray out) {
     const uint8_t* rdram = g_rdram.load();
 
-    constexpr jsize kCount = 8 + 5 * 6 + 2 + 5 * kLevelSlots * 2 + 1 + 1;
+    constexpr int kProgress = 8 + kKongSlots * 6;
+    constexpr int kByLevel = kProgress + 2;
+    constexpr jsize kCount = kByLevel + kKongSlots * kLevelSlots * 2 + 1 + 1;
     if (rdram == nullptr || out == nullptr || env->GetArrayLength(out) < kCount) {
         return JNI_FALSE;
     }
@@ -349,7 +423,7 @@ Java_io_github_bownz_dk64recomp_GameState_nativeRead(JNIEnv* env, jclass, jintAr
     values[6] = read_u16(rdram, kPlayerProgress + kCrystals);
     values[7] = read_u16(rdram, kPlayerProgress + kFilm);
 
-    for (int k = 0; k < 5; k++) {
+    for (int k = 0; k < kKongSlots; k++) {
         const uint32_t cp = kPlayerProgress + k * kCharacterProgressSize;
         jint golden = 0, coloured = 0;
         for (int level = 0; level < kLevels; level++) {
@@ -365,21 +439,25 @@ Java_io_github_bownz_dk64recomp_GameState_nativeRead(JNIEnv* env, jclass, jintAr
         dst[5] = coloured;
     }
 
-    values[38] = read_progress_flags(rdram);
+    const int krusha = read_krusha_flags(rdram);
+    values[kProgress] = read_progress_flags(rdram) | krusha;
+    if (krusha != 0 && read_u8(rdram, kGameMode) == kGameModeAdventure) {
+        krusha_tag_setting();   // latch it when the mod does
+    }
     {
         const uint32_t map = read_u32(rdram, kCurrentMap);
         const int level = map < 0xD8 ? read_u8(rdram, kLevelIndexByMap + map) : -1;
-        values[39] = level < kLevelSlots ? level : -1;
+        values[kProgress + 1] = level < kLevelSlots ? level : -1;
         // [kCount - 2]: bananas the current Kong holds in this level (not yet fed to
         // Troff 'n' Scoff), what the boss door counts.
         const uint8_t kong = read_u8(rdram, kCurrentCharacterIndex);
-        values[kCount - 2] = (kong < 5 && level >= 0 && level < kLevels)
+        values[kCount - 2] = (kong < kKongSlots && level >= 0 && level < kLevels)
             ? read_u16(rdram, kPlayerProgress + kong * kCharacterProgressSize + kCpColouredBananas + level * 2) : 0;
     }
-    for (int k = 0; k < 5; k++) {
+    for (int k = 0; k < kKongSlots; k++) {
         const uint32_t cp = kPlayerProgress + k * kCharacterProgressSize;
         for (int level = 0; level < kLevelSlots; level++) {
-            jint* dst = values + 40 + (k * kLevelSlots + level) * 2;
+            jint* dst = values + kByLevel + (k * kLevelSlots + level) * 2;
             dst[0] = read_u16(rdram, cp + kCpGoldenBananas + level * 2);
             dst[1] = read_u16(rdram, cp + kCpColouredBananas + level * 2) + read_u16(rdram, cp + kCpBananasFedToTns + level * 2);
         }
@@ -555,6 +633,8 @@ Java_io_github_bownz_dk64recomp_GameState_nativeTouchFeedback(JNIEnv*, jclass) {
 //   2: the Tag Anywhere mod is enabled
 //   4: the game is in normal play (a player exists, not paused or in a cutscene), so a
 //      D-pad press goes to the mod rather than a menu.
+//   8: Krusha Expansion's own Tag Anywhere is on (it includes Krusha). The mod leaves the
+//      D-pad to the standalone mod when that one is enabled.
 extern "C" JNIEXPORT jint JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeKongSwap(JNIEnv*, jclass) {
     jint bits = 0;
@@ -572,6 +652,9 @@ Java_io_github_bownz_dk64recomp_GameState_nativeKongSwap(JNIEnv*, jclass) {
         const bool cutscene = read_u8(rdram, kCutsceneActive) != 0;
         if (has_player && !paused && !cutscene) {
             bits |= 4;
+        }
+        if ((bits & 2) == 0 && krusha_active(rdram) && krusha_tag_setting()) {
+            bits |= 8;
         }
     }
     return bits;
@@ -749,7 +832,7 @@ extern "C" int32_t dk64_android_tag_target() {
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_bownz_dk64recomp_GameState_nativeSetTagTarget(JNIEnv*, jclass, jint kong) {
     g_tag_target_set_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
-    g_tag_target.store(kong >= 0 && kong < 5 ? kong : -1, std::memory_order_relaxed);
+    g_tag_target.store(kong >= 0 && kong < kKongSlots ? kong : -1, std::memory_order_relaxed);
 }
 
 // The game's pause-screen font (text style 1, printStyledText in code_100180.c), so the bottom

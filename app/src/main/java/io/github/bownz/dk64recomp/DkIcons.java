@@ -43,6 +43,7 @@ final class DkIcons {
             case GameState.LANKY: grapes(c, cx, cy, r); break;
             case GameState.TINY: feather(c, cx, cy, r); break;
             case GameState.CHUNKY: pineapple(c, cx, cy, r); break;
+            case GameState.KRUSHA: orange(c, cx, cy, r, Color.rgb(150, 210, 30), Color.rgb(200, 240, 110)); break;
             default: coconut(c, cx, cy, r); break;
         }
     }
@@ -53,6 +54,7 @@ final class DkIcons {
             case GameState.LANKY: return "Grape Shooter";
             case GameState.TINY: return "Feather Bow";
             case GameState.CHUNKY: return "Pineapple Launcher";
+            case GameState.KRUSHA: return "Lime-Orange Bazooka";
             default: return "Coconut Shooter";
         }
     }
@@ -207,8 +209,12 @@ final class DkIcons {
     // ---- Shared items ----------------------------------------------------------------
 
     static void orange(Canvas c, float cx, float cy, float r) {
-        c.drawCircle(cx, cy + r * 0.08f, r * 0.7f, fill(Color.rgb(240, 140, 30)));
-        c.drawCircle(cx - r * 0.22f, cy - r * 0.15f, r * 0.16f, fill(Color.rgb(250, 185, 90)));
+        orange(c, cx, cy, r, Color.rgb(240, 140, 30), Color.rgb(250, 185, 90));
+    }
+
+    private static void orange(Canvas c, float cx, float cy, float r, int peel, int shine) {
+        c.drawCircle(cx, cy + r * 0.08f, r * 0.7f, fill(peel));
+        c.drawCircle(cx - r * 0.22f, cy - r * 0.15f, r * 0.16f, fill(shine));
         R.set(cx, cy - r * 0.85f, cx + r * 0.45f, cy - r * 0.55f);
         c.drawOval(R, fill(Color.rgb(70, 150, 60)));
     }
@@ -247,6 +253,15 @@ final class DkIcons {
         PATH.close();
         c.drawPath(PATH, fill(Color.rgb(255, 214, 40)));
         c.drawPath(PATH, stroke(Color.rgb(120, 80, 10), r * 0.1f));
+    }
+
+    /** A key in one colour: based on Boss keys. Used for Krusha Expansion. */
+    static void key(Canvas c, float cx, float cy, float r, int color) {
+        c.drawCircle(cx, cy - r * 0.45f, r * 0.34f, stroke(color, r * 0.18f));
+        Paint s = stroke(color, r * 0.18f);
+        c.drawLine(cx, cy - r * 0.1f, cx, cy + r * 0.8f, s);
+        c.drawLine(cx, cy + r * 0.45f, cx + r * 0.35f, cy + r * 0.45f, s);
+        c.drawLine(cx, cy + r * 0.78f, cx + r * 0.35f, cy + r * 0.78f, s);
     }
 
     /** A gold coin. */

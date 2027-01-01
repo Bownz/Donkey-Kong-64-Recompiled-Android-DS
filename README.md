@@ -6,7 +6,7 @@ An **unofficial Android port** of [Donkey Kong 64: Recompiled](https://github.co
 
 **[Download the latest APK from Releases](../../releases)**
 
-**This repository and its builds contain no game assets or ROM data.** You need your own NTSC-U 1.0 Donkey Kong 64 ROM. Icons on the bottom screen are read from your ROM on the device; none are shipped.
+**This repository and its builds contain no game assets or ROM data.** You need your own NTSC-U 1.0 Donkey Kong 64 ROM. Icons on the bottom screen are read from your ROM on the device; none are shipped, apart from Krusha's portrait and shout icon, which are the [Krusha Expansion](https://github.com/AuryArthan/DK64-Krusha-Expansion) mod's own artwork (in `app/src/main/assets/krusha/`).
 
 ## Screenshots
 
@@ -45,6 +45,7 @@ AYN Thor: the game on the top screen, the companion on the bottom.
 - While paused: a progress table for every Kong in the level, with fairies, crowns, keys and rainbow coins, and arrows to browse the levels you've reached
 - Small animations when something changes (a collectible spins, a melon shakes when you're hit)
 - **Touch Kong Swap** (*Input → Touch*): tap a Kong to swap straight to them, using the bundled [Tag Anywhere](https://github.com/Killklli/DK64TagAnywhereRecomp) mod (off by default; enable it in *Mods*)
+- **[Krusha Expansion](https://github.com/AuryArthan/DK64-Krusha-Expansion)** (only while that mod is loaded): a sixth tab for Krusha, with his silver bananas and coins, blueprints, Golden Bananas (24 in all), lime bazooka rounds and Primitive Roar. Until he's recruited, the pause table shows which of his five coloured keys you've found. To swap to him by touch, turn on **Tag Anywhere in the Krusha Expansion mod's settings** and disable the standalone Tag Anywhere mod, which only knows the five Kongs
 - The bottom screen can be switched off in *Input → Touch*
 
 ## Building
@@ -63,6 +64,7 @@ The Android port is a fan project and isn't affiliated with or endorsed by the D
 - [SDL2](https://www.libsdl.org/) for the Android app framework
 - [libadrenotools](https://github.com/bylaws/libadrenotools) for loading custom Vulkan drivers
 - [Tag Anywhere](https://github.com/Killklli/DK64TagAnywhereRecomp) (CC0) for Kong swapping, bundled as a mod
+- [Krusha Expansion](https://github.com/AuryArthan/DK64-Krusha-Expansion) by AuryArthan (Arthan) for Krusha's portrait and shout icon; artwork is outside that project's software licence
 - The [Donkey Kong 64 decompilation](https://gitlab.com/dk64_decomp/dk64), used to understand the game's memory and controls
 
 ---

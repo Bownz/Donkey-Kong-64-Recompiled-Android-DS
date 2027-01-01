@@ -26,7 +26,7 @@ extern InputHandlerSet D_global_asm_80751004[];
 static InputHandlerFunc original_first_handlers[INPUT_HANDLER_SETS];
 
 // Touch Kong Swap (Android bottom screen): while the screen is taking the player to a Kong,
-// this is that Kong (0-4), else -1. isFlagSet (sound_options_patches.c) then reports the
+// this is that Kong (0-4, goes to 0-5 the with Krusha Expansion), else -1. isFlagSet (sound_options_patches.c) then reports the
 // other Kongs as not freed, so Tag Anywhere's next/previous step lands on the chosen Kong
 // in one go instead of passing through the ones in between.
 s32 dk64_android_tag_target = -1;

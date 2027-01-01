@@ -268,14 +268,16 @@ final class TouchMoves {
         if (!state.inGame()) {
             return true;
         }
-        if (kong < 0 || kong >= GameState.KONG_COUNT) {
+        if (kong < 0 || kong >= state.kongCount()) {
             kong = state.currentKong;
         }
         GameState.Kong k = state.kongs[kong];
+        // Krusha's other bits are the team's upgrades: only bit 0 means he has the bazooka / roar.
+        boolean krusha = kong == GameState.KRUSHA;
         switch (move) {
-            case WEAPON: return k.weapon > 0;
+            case WEAPON: return krusha ? (k.weapon & 1) != 0 : k.weapon > 0;
             case ORANGE: return state.hasOranges() || state.oranges > 0;
-            case INSTRUMENT: return k.instrument > 0;
+            case INSTRUMENT: return krusha ? (k.instrument & 1) != 0 : k.instrument > 0;
             case CAMERA: return state.hasCamera() || state.film > 0;
             default: return true;
         }

@@ -8,18 +8,26 @@ import java.util.Arrays;
  */
 final class GameState {
     static final int DK = 0, DIDDY = 1, LANKY = 2, TINY = 3, CHUNKY = 4;
+    /** The Kongs; the game's own numbering of their flags uses this. */
     static final int KONG_COUNT = 5;
+    /** The Krusha Expansion mod's sixth character (see {@link #krusha}). */
+    static final int KRUSHA = 5;
+    static final int MAX_KONGS = 6;
 
     /** Level slots: 0-6 the seven levels, 7 DK Isles (with the lobbies), 8 Hideout Helm. */
     static final int LEVELS = 9;
-    static final String[] KONG_NAMES = { "DK", "Diddy", "Lanky", "Tiny", "Chunky" };
+    static final String[] KONG_NAMES = { "DK", "Diddy", "Lanky", "Tiny", "Chunky", "Krusha" };
     static final int ISLES = 7, HELM = 8;
     static final String[] LEVEL_NAMES = {
         "Jungle Japes", "Angry Aztec", "Frantic Factory", "Gloomy Galleon", "Fungi Forest",
         "Crystal Caves", "Creepy Castle", "DK Isles", "Hideout Helm",
     };
 
-    private static final int COUNT = 8 + KONG_COUNT * 6 + 2 + KONG_COUNT * LEVELS * 2 + 1 + 1;
+    private static final int COUNT = 8 + MAX_KONGS * 6 + 2 + MAX_KONGS * LEVELS * 2 + 1 + 1;
+
+    // Bits of `progress` past the Kongs, oranges and camera (game_state.cpp).
+    private static final int KRUSHA_LOADED = 1 << 7, KRUSHA_RECRUITED = 1 << 8,
+        KRUSHA_KEY_SHIFT = 9, KRUSHA_BLUEPRINT_SHIFT = 16;
 
     // ---- Permanent flags (DK64 Randomizer location lists; US release) ----------------
     // Shared collectibles, per level slot.
@@ -45,14 +53,44 @@ final class GameState {
     private static final int MEDAL_BASE = 0x225;
 
     static int blueprintFlag(int kong, int level) {
-        return level <= ISLES ? BLUEPRINT_BASE + level * 5 + kong : -1;
+        return kong < KONG_COUNT && level <= ISLES ? BLUEPRINT_BASE + level * 5 + kong : -1;
     }
 
     static int medalFlag(int kong, int level) {
-        if (level == ISLES) {
-            return -1;
+        if (kong >= KONG_COUNT || level == ISLES) {
+            return -1;   // Krusha has no medals
         }
         return MEDAL_BASE + (level == HELM ? 7 : level) * 5 + kong;
+    }
+
+    /** Kong k's blueprint for this level: 1 collected, 0 not yet, -1 there's none. */
+    int blueprint(int kong, int level) {
+        if (kong == KRUSHA) {
+            // His are in the mod's own save bits, one per level and Isles.
+            return level <= ISLES ? (progress >> (KRUSHA_BLUEPRINT_SHIFT + level)) & 1 : -1;
+        }
+        int f = blueprintFlag(kong, level);
+        return f < 0 ? -1 : flag(f) ? 1 : 0;
+    }
+
+    /** The coloured keys found to free Krusha: bit k is the one Kong k (DK ... Chunky) finds. */
+    int krushaKeys() {
+        return (progress >> KRUSHA_KEY_SHIFT) & 0x1F;
+    }
+
+    /** Golden Bananas Kong k can collect in a level (levels and Isles). */
+    static int goldenBananasPerLevel(int kong) {
+        return kong == KRUSHA ? 3 : 5;
+    }
+
+    /** Coloured bananas Kong k can collect in a level (not Isles). */
+    static int bananasPerLevel(int kong) {
+        return kong == KRUSHA ? 50 : 100;
+    }
+
+    /** All Golden Bananas in the game (Krusha Expansion adds 3 for Krusha per level and Isles). */
+    int goldenBananaTotal() {
+        return krusha ? 225 : 201;
     }
 
     /** PERMFLAG_LEVEL_ENTERED_* per level slot (enums.h); Isles (-1) is always open. */
@@ -121,16 +159,23 @@ final class GameState {
     int oranges;
     int crystals;
     int film;
-    int progress;              // bits 0-4: Kong k freed; 5: oranges learned; 6: camera
-    final Kong[] kongs = new Kong[KONG_COUNT];
+    int progress;              // bits 0-4: Kong k freed; 5: oranges learned; 6: camera; Krusha's
+    /** The Krusha Expansion mod is loaded: Krusha is a sixth character. */
+    boolean krusha;
+    final Kong[] kongs = new Kong[MAX_KONGS];
 
     private final int[] raw = new int[COUNT];
     private final int[] previous = new int[COUNT];
 
     GameState() {
-        for (int i = 0; i < KONG_COUNT; i++) {
+        for (int i = 0; i < MAX_KONGS; i++) {
             kongs[i] = new Kong();
         }
+    }
+
+    /** Characters in this game: the five Kongs, and Krusha with Krusha Expansion. */
+    int kongCount() {
+        return krusha ? MAX_KONGS : KONG_COUNT;
     }
 
     private static native boolean nativeRead(int[] out);
@@ -204,7 +249,7 @@ final class GameState {
         }
     }
 
-    /** In a Tag Barrel: the Kong you're looking at (0-4), else -1. */
+    /** In a Tag Barrel: the Kong you're looking at (0-4, 5: Krusha), else -1. */
     static int tagBarrelKong() {
         try {
             return nativeTagBarrelKong();
@@ -360,6 +405,7 @@ final class GameState {
     static final int SWAP_SETTING = 1;   // "Touch Kong Swap" is on
     static final int SWAP_MOD = 2;       // the Tag Anywhere mod is enabled
     static final int SWAP_PLAYING = 4;   // normal play: not paused, no cutscene
+    static final int SWAP_KRUSHA_TAG = 8;   // Krusha Expansion's own Tag Anywhere is on
 
     /** SWAP_* bits (0 if the game isn't running). */
     static int kongSwap() {
@@ -404,8 +450,8 @@ final class GameState {
     boolean onFeet;
     /** Looking through the fairy camera (Z + C-Down). */
     boolean camera;
-    final int[][] goldenByLevel = new int[KONG_COUNT][LEVELS];
-    final int[][] colouredByLevel = new int[KONG_COUNT][LEVELS];
+    final int[][] goldenByLevel = new int[MAX_KONGS][LEVELS];
+    final int[][] colouredByLevel = new int[MAX_KONGS][LEVELS];
 
     boolean flag(int id) {
         Integer i = flagIndex.get(id);
@@ -454,7 +500,7 @@ final class GameState {
         oranges = raw[5];
         crystals = raw[6];
         film = raw[7];
-        for (int k = 0; k < KONG_COUNT; k++) {
+        for (int k = 0; k < MAX_KONGS; k++) {
             int base = 8 + k * 6;
             Kong kong = kongs[k];
             kong.weapon = raw[base] & 0xFF;
@@ -465,8 +511,9 @@ final class GameState {
             kong.goldenBananas = raw[base + 4];
             kong.colouredBananas = raw[base + 5];
         }
-        progress = raw[8 + KONG_COUNT * 6];
-        int newLevel = raw[8 + KONG_COUNT * 6 + 1];
+        progress = raw[8 + MAX_KONGS * 6];
+        krusha = (progress & KRUSHA_LOADED) != 0;
+        int newLevel = raw[8 + MAX_KONGS * 6 + 1];
         if (newLevel >= 0 && newLevel < LEVELS) {
             level = newLevel;
         }
@@ -490,9 +537,9 @@ final class GameState {
         underwater = (raw[COUNT - 1] & (1 << 27)) != 0;
         surfaceSwimming = (raw[COUNT - 1] & (1 << 28)) != 0;
         cutscene = (raw[COUNT - 1] & (1 << 26)) != 0;
-        for (int k = 0; k < KONG_COUNT; k++) {
+        for (int k = 0; k < MAX_KONGS; k++) {
             for (int l = 0; l < LEVELS; l++) {
-                int base = 8 + KONG_COUNT * 6 + 2 + (k * LEVELS + l) * 2;
+                int base = 8 + MAX_KONGS * 6 + 2 + (k * LEVELS + l) * 2;
                 goldenByLevel[k][l] = raw[base];
                 colouredByLevel[k][l] = raw[base + 1];
             }
@@ -500,9 +547,10 @@ final class GameState {
         return true;
     }
 
-    /** Whether Kong k is playable: freed, or the one being played (DK always is). */
+    /** Whether Kong k is playable: freed (Krusha: recruited), or the one being played (DK always is). */
     boolean isFreed(int k) {
-        return k == DK || k == currentKong || (progress & (1 << k)) != 0;
+        int freed = k == KRUSHA ? KRUSHA_RECRUITED : 1 << k;
+        return k == DK || k == currentKong || (progress & freed) != 0;
     }
 
     /** Orange grenades learned (training barrel). */
@@ -520,7 +568,7 @@ final class GameState {
      * (title screen, launcher) these locations hold zeros or leftovers.
      */
     boolean inGame() {
-        return fileLoaded && currentKong >= 0 && currentKong < KONG_COUNT && melons >= 1 && melons <= 3
+        return fileLoaded && currentKong >= 0 && currentKong < kongCount() && melons >= 1 && melons <= 3
             && health >= 0 && health <= melons * 4;
     }
 }
